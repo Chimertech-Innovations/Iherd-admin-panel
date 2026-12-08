@@ -1,5 +1,9 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { collection, collectionGroup, getDocs } from "firebase/firestore";
+import { db } from "@/lib/firebase";
+import { getApiBaseUrlSync } from "@/lib/apiClient";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -26,7 +30,7 @@ import {
   Download,
 } from "lucide-react";
 import { toast } from "sonner";
-import { useTokenAdvance, useFirebaseCollection } from "@/hooks/useFirebaseData";
+import { useTokenAdvance } from "@/hooks/useFirebaseData";
 import { getLocalizedText } from "@/lib/utils";
 import { exportToCsv } from "@/lib/csvExport";
 
@@ -35,9 +39,184 @@ export const Route = createFileRoute("/token-advance")({
   component: TokenAdvancePage,
 });
 
+type CattleAdvanceBooking = Record<string, unknown> & {
+  id?: string;
+  orderId?: string;
+};
+
+type PaymentDetail = Record<string, unknown>;
+
+async function fetchCattleAdvanceBookings(): Promise<CattleAdvanceBooking[]> {
+  const apiBase = getApiBaseUrlSync();
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6000);
+    try {
+      const response = await fetch(`${apiBase}/api/admin/cattle-orders?fresh=true`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`Cattle orders request failed with status ${response.status}`);
+      }
+
+      const data = await response.json();
+      if (Array.isArray(data.orders) && data.orders.length > 0) {
+        return data.orders;
+      }
+    } finally {
+      clearTimeout(timeout);
+    }
+  } catch (error) {
+    console.warn("Backend cattle advance bookings request failed; trying Firestore:", error);
+  }
+
+  const snapshots = await Promise.allSettled([
+    getDocs(collection(db, "CattleOrders")),
+    getDocs(collectionGroup(db, "CattleOrders")),
+  ]);
+  const documents = snapshots.flatMap((snapshot) =>
+    snapshot.status === "fulfilled" ? snapshot.value.docs : []
+  );
+
+  if (documents.length === 0) {
+    const failedQuery = snapshots.find((snapshot) => snapshot.status === "rejected");
+    if (failedQuery?.status === "rejected") {
+      throw failedQuery.reason;
+    }
+  }
+
+  const bookingsByPath = new Map<string, CattleAdvanceBooking>();
+  documents.forEach((document) => {
+    bookingsByPath.set(document.ref.path, {
+      id: document.id,
+      _path: document.ref.path,
+      ...document.data(),
+    });
+  });
+  return Array.from(bookingsByPath.values());
+}
+
+function getTimestamp(value: unknown): number {
+  if (!value) return 0;
+  if (typeof value === "object") {
+    const timestamp = value as { toDate?: () => Date; seconds?: number; _seconds?: number };
+    if (typeof timestamp.toDate === "function") return timestamp.toDate().getTime();
+    if (timestamp.seconds || timestamp._seconds) {
+      return Number(timestamp.seconds || timestamp._seconds) * 1000;
+    }
+  }
+  if (typeof value !== "number" && typeof value !== "string") return 0;
+  const parsedTimestamp = typeof value === "number" ? value : new Date(value).getTime();
+  return Number.isFinite(parsedTimestamp) ? parsedTimestamp : 0;
+}
+
+function formatBookingDate(value: unknown): string {
+  const timestamp = getTimestamp(value);
+  return timestamp ? new Date(timestamp).toLocaleString() : "—";
+}
+
+function getPaymentDetails(order: CattleAdvanceBooking): PaymentDetail[] {
+  const toPaymentDetails = (value: unknown, key?: string): PaymentDetail[] => {
+    if (Array.isArray(value)) {
+      return value.flatMap((detail) => toPaymentDetails(detail));
+    }
+    if (
+      key &&
+      /token|advance/i.test(key) &&
+      (typeof value === "number" || typeof value === "string")
+    ) {
+      return [{ transactionKey: key, amount: value }];
+    }
+    if (typeof value !== "object" || value === null) return [];
+
+    const detail = value as PaymentDetail;
+    const hasAmount = [
+      "amount",
+      "paidAmount",
+      "amountPaid",
+      "advanceAmount",
+      "tokenAmount",
+      "transactionAmount",
+    ].some((field) => detail[field] !== undefined);
+    if (hasAmount) return [key ? { ...detail, transactionKey: key } : detail];
+
+    return Object.entries(detail).flatMap(([entryKey, nestedValue]) =>
+      toPaymentDetails(nestedValue, entryKey)
+    );
+  };
+
+  return [
+    order.payment,
+    order.paymentDetails,
+    order.advancePayment,
+    order.paymentTransaction,
+    order.payments,
+    order.transactions,
+    order.paymentTransactions,
+  ].flatMap((detail) => toPaymentDetails(detail));
+}
+
+function getAmount(value: unknown): number {
+  const amount = Number(value);
+  if (Number.isFinite(amount)) return amount;
+  if (typeof value !== "string") return 0;
+  const parsedAmount = Number(value.replace(/[^\d.-]/g, ""));
+  return Number.isFinite(parsedAmount) ? parsedAmount : 0;
+}
+
+function getTransactionAmount(payment: PaymentDetail): number {
+  return [
+    payment.amount,
+    payment.paidAmount,
+    payment.amountPaid,
+    payment.advanceAmount,
+    payment.tokenAmount,
+    payment.transactionAmount,
+  ].map(getAmount).find((amount) => amount > 0) || 0;
+}
+
+function getAdvanceAmount(order: CattleAdvanceBooking): number {
+  const directAmount = [
+    order.tokenAdvance,
+    order.advancePaid,
+    order.tokenPaid,
+    order.tokenAmount,
+    order.advanceAmount,
+    order.tokenPayment,
+    order.advancePaymentAmount,
+    typeof order.advancePayment === "number" || typeof order.advancePayment === "string"
+      ? order.advancePayment
+      : undefined,
+  ].map(getAmount).find((amount) => amount > 0);
+  if (directAmount) return directAmount;
+
+  const transaction = getPaymentDetails(order).find((payment) =>
+    /token|advance|deposit/i.test(String(
+      payment.transactionKey ||
+      payment.type ||
+      payment.paymentType ||
+      payment.transactionType ||
+      payment.purpose ||
+      payment.description ||
+      ""
+    )) && getTransactionAmount(payment) > 0
+  );
+  return transaction ? getTransactionAmount(transaction) : 0;
+}
+
 function TokenAdvancePage() {
-  const { data, isLoading, refetch, updateRates } = useTokenAdvance();
-  const { data: cattleOrders = [], isLoading: ordersLoading } = useFirebaseCollection<any>("CattleOrders");
+  const { data, isLoading, updateRates } = useTokenAdvance();
+  const {
+    data: cattleOrders = [],
+    isLoading: ordersLoading,
+    isError: ordersError,
+    refetch: refetchOrders,
+  } = useQuery({
+    queryKey: ["adminCattleAdvanceBookings"],
+    queryFn: fetchCattleAdvanceBookings,
+    staleTime: 15_000,
+  });
 
   const [cowRate, setCowRate] = useState("200");
   const [buffaloRate, setBuffaloRate] = useState("250");
@@ -65,32 +244,41 @@ function TokenAdvancePage() {
         sheep: Number(sheepRate) || 0,
       });
       toast.success("Token advance rates updated successfully in Firestore!");
-    } catch (err: any) {
-      toast.error(`Failed to update token advance rates: ${err.message}`);
+    } catch (err: unknown) {
+      toast.error(`Failed to update token advance rates: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsSaving(false);
     }
   };
 
-  const advanceBookings = cattleOrders.filter(
-    (o) => o.tokenAdvance || o.advancePaid || o.tokenPaid || o.tokenAmount
+  const bookingsByOrderId = cattleOrders.reduce<Map<string, CattleAdvanceBooking>>((bookings, order) => {
+      if (getAdvanceAmount(order) <= 0) return bookings;
+
+      const key = String(order.orderId || order.id || "");
+      if (!key) return bookings;
+      bookings.set(key, { ...bookings.get(key), ...order });
+      return bookings;
+    }, new Map<string, CattleAdvanceBooking>());
+  const advanceBookings = Array.from(bookingsByOrderId.values()).sort(
+    (a, b) =>
+      getTimestamp(b.createdAt || b.date || b.timestamp) -
+      getTimestamp(a.createdAt || a.date || a.timestamp)
   );
 
   const handleExportAdvance = () => {
-    const dataToExport = advanceBookings.length > 0 ? advanceBookings : cattleOrders;
     exportToCsv({
       filename: `iherd_token_advance_bookings_${new Date().toISOString().slice(0, 10)}`,
-      data: dataToExport,
+      data: advanceBookings,
       columns: [
-        { header: "Order ID", accessor: (o: any) => o.orderId || o.id },
-        { header: "Cattle Tag / ID", accessor: (o: any) => o.cattleTag || o.tagNo || o.cattleId || "—" },
-        { header: "Cattle Breed", accessor: (o: any) => getLocalizedText(o.breed || o.cattleBreed) },
-        { header: "Buyer Name", accessor: (o: any) => o.buyerName || o.customerName || "—" },
-        { header: "Buyer Phone", accessor: (o: any) => o.buyerPhone || o.customerPhone || "—" },
-        { header: "Token Advance Paid (INR)", accessor: (o: any) => o.tokenAdvance || o.advancePaid || o.tokenPaid || o.tokenAmount || 0 },
-        { header: "Total Price (INR)", accessor: (o: any) => o.totalAmount || o.price || 0 },
-        { header: "Booking Date", accessor: (o: any) => o.createdAt ? new Date(o.createdAt).toLocaleString() : "—" },
-        { header: "Status", accessor: (o: any) => getLocalizedText(o.status, "Reserved") },
+        { header: "Order ID", accessor: (o) => o.orderId || o.id },
+        { header: "Cattle Tag / ID", accessor: (o) => o.cattleTag || o.tagNo || o.cattleId || "—" },
+        { header: "Cattle Breed", accessor: (o) => getLocalizedText(o.breed || o.cattleBreed) },
+        { header: "Buyer Name", accessor: (o) => o.buyerName || o.customerName || "—" },
+        { header: "Buyer Phone", accessor: (o) => o.buyerPhone || o.customerPhone || "—" },
+        { header: "Token Advance Paid (INR)", accessor: getAdvanceAmount },
+        { header: "Total Price (INR)", accessor: (o) => o.totalAmount || o.price || 0 },
+        { header: "Booking Date", accessor: (o) => formatBookingDate(o.createdAt || o.date || o.timestamp) },
+        { header: "Status", accessor: (o) => getLocalizedText(o.status, "Reserved") },
       ],
     });
   };
@@ -115,8 +303,9 @@ function TokenAdvancePage() {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => refetch()}
+              onClick={() => refetchOrders()}
               className="gap-1.5"
+              disabled={ordersLoading}
             >
               <RefreshCw className="h-4 w-4" /> Refresh
             </Button>
@@ -328,24 +517,34 @@ function TokenAdvancePage() {
                     </TableCell>
                   </TableRow>
                 ))
-              ) : cattleOrders.length === 0 ? (
+              ) : ordersError ? (
+                <TableRow>
+                  <TableCell colSpan={7} className="text-center text-destructive py-10">
+                    Unable to load cattle advance bookings. Please try again.
+                  </TableCell>
+                </TableRow>
+              ) : advanceBookings.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={7} className="text-center text-muted-foreground py-10">
-                    No cattle orders found yet.
+                    No cattle advance bookings found yet.
                   </TableCell>
                 </TableRow>
               ) : (
-                cattleOrders.slice(0, 10).map((o) => {
-                  const tokenAmt = o.tokenAdvance || o.advancePaid || o.tokenAmount || o.tokenPaid || 200;
+                advanceBookings.slice(0, 10).map((o) => {
+                  const tokenAmt = getAdvanceAmount(o);
                   const cattleType = getLocalizedText(o.breed || o.cattleType || o.species || o.category || o.title, "Cattle");
-                  const buyerName = getLocalizedText(o.userName || o.buyerName || o.userId, "—");
-                  const statusStr = getLocalizedText(o.status, "Booked");
+                  const buyerName = getLocalizedText(o.userName || o.buyerName || o.customerName || o.userId, "—");
+                  const paymentStatus = getPaymentDetails(o).find((payment) => payment.status)?.status;
+                  const statusStr = getLocalizedText(o.paymentStatus || o.status || paymentStatus, "Booked");
                   const amtStr = typeof tokenAmt === "number" ? `₹${tokenAmt}` : String(tokenAmt).startsWith("₹") ? tokenAmt : `₹${getLocalizedText(tokenAmt)}`;
 
                   return (
                     <TableRow key={o.id}>
                       <TableCell className="font-mono text-xs">{getLocalizedText(o.id)}</TableCell>
-                      <TableCell>{buyerName}</TableCell>
+                      <TableCell>
+                        <div>{buyerName}</div>
+                        <div className="text-xs text-muted-foreground">{getLocalizedText(o.buyerPhone || o.customerPhone || o.phoneNumber, "—")}</div>
+                      </TableCell>
                       <TableCell>
                         <span className="font-medium">{cattleType}</span>
                       </TableCell>
@@ -363,7 +562,7 @@ function TokenAdvancePage() {
                         </span>
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
-                        {o.createdAt?.seconds ? new Date(o.createdAt.seconds * 1000).toLocaleDateString() : getLocalizedText(o.createdAt, "—")}
+                        {formatBookingDate(o.createdAt || o.date || o.timestamp)}
                       </TableCell>
                     </TableRow>
                   );

@@ -98,6 +98,7 @@ function isValidName(name?: any): boolean {
     lower === "seller" ||
     lower === "admin" ||
     lower === "registered farmer" ||
+    lower === "registered farmers" ||
     lower === "registered dairy farm" ||
     lower.startsWith("farmer #") ||
     lower.startsWith("farmer (") ||
@@ -131,16 +132,46 @@ function resolveName(...candidates: any[]): string {
  * - Veterinarians Management (/vets)
  */
 export function useVerifiedDirectory() {
-  const { data: roleDocs = [], isLoading: rolesLoading } = useFirebaseCollectionGroup<any>("roles");
-  const { data: groupFarms = [], isLoading: farmsLoading } = useFirebaseCollectionGroup<any>("farms");
-  const { data: topFarms = [] } = useFirebaseCollection<any>("farms");
-  const { data: cattleList = [] } = useFirebaseCollection<any>("cattle_details");
-  const { data: cattleMarketplace = [] } = useFirebaseCollection<any>("cattle-marketplace");
-  const { data: directFarmers = [] } = useFirebaseCollection<any>("farmers");
-  const { data: directSellers = [] } = useFirebaseCollection<any>("sellers");
-  const { data: directVets = [] } = useFirebaseCollection<any>("vets");
-  const { data: firestoreUsers = [] } = useFirebaseCollection<any>("users");
-  const { data: authUsers = [], isLoading: authLoading } = useAdminUsers();
+  const roleQuery = useFirebaseCollectionGroup<any>("roles");
+  const farmGroupQuery = useFirebaseCollectionGroup<any>("farms");
+  const topFarmsQuery = useFirebaseCollection<any>("farms");
+  const cattleDetailsQuery = useFirebaseCollection<any>("cattle_details");
+  const registeredCattlesQuery = useFirebaseCollectionGroup<any>("cattles");
+  const registeredCattleQuery = useFirebaseCollectionGroup<any>("cattle");
+  const cattleMarketplaceQuery = useFirebaseCollection<any>("cattle-marketplace");
+  const farmersQuery = useFirebaseCollection<any>("farmers");
+  const sellersQuery = useFirebaseCollection<any>("sellers");
+  const vetsQuery = useFirebaseCollection<any>("vets");
+  const usersQuery = useFirebaseCollection<any>("users");
+  const authUsersQuery = useAdminUsers();
+
+  const { data: roleDocs = [], isLoading: rolesLoading } = roleQuery;
+  const { data: groupFarms = [], isLoading: farmsLoading } = farmGroupQuery;
+  const { data: topFarms = [], isLoading: topFarmsLoading } = topFarmsQuery;
+  const { data: cattleList = [], isLoading: cattleDetailsLoading } = cattleDetailsQuery;
+  const { data: registeredCattles = [], isLoading: registeredCattlesLoading } = registeredCattlesQuery;
+  const { data: registeredCattle = [], isLoading: registeredCattleLoading } = registeredCattleQuery;
+  const { data: cattleMarketplace = [], isLoading: cattleMarketplaceLoading } = cattleMarketplaceQuery;
+  const { data: directFarmers = [], isLoading: farmersLoading } = farmersQuery;
+  const { data: directSellers = [], isLoading: sellersLoading } = sellersQuery;
+  const { data: directVets = [], isLoading: vetsLoading } = vetsQuery;
+  const { data: firestoreUsers = [], isLoading: usersLoading } = usersQuery;
+  const { data: authUsers = [], isLoading: authLoading } = authUsersQuery;
+  const sourceQueries = [
+    roleQuery,
+    farmGroupQuery,
+    topFarmsQuery,
+    cattleDetailsQuery,
+    registeredCattlesQuery,
+    registeredCattleQuery,
+    cattleMarketplaceQuery,
+    farmersQuery,
+    sellersQuery,
+    vetsQuery,
+    usersQuery,
+    authUsersQuery,
+  ];
+  const failedQueries = sourceQueries.filter((query) => query.isError);
 
   // 1. Build fast O(1) user profile lookup by UID and clean 10-digit phone
   const { fsUserByUid, fsUserByPhone } = useMemo(() => {
@@ -170,17 +201,28 @@ export function useVerifiedDirectory() {
 
   // 3. Consolidated cattle count map by owner UID
   const cattleCountMap = useMemo(() => {
-    const map = new Map<string, number>();
-    cattleList.forEach((c: any) => {
-      const owner = c.ownerUid || c.userId || c.farmerId || c.sellerId;
-      if (owner) {
-        map.set(owner, (map.get(owner) || 0) + 1);
-      }
-    });
-    return map;
-  }, [cattleList]);
+    const cattleById = new Map<string, string>();
+    [...registeredCattles, ...registeredCattle, ...cattleList].forEach((c: any) => {
+      const pathParts = String(c._path || c.path || "").split("/");
+      const userIndex = pathParts.indexOf("users");
+      const pathOwner = userIndex >= 0 ? pathParts[userIndex + 1] : "";
+      const owner = c.ownerUid || c.userId || c.farmerId || c.sellerId || pathOwner;
+      if (!owner) return;
 
-  // 4. CANONICAL SELLERS (Strictly 128 verified sellers)
+      const tag = getLocalizedText(c.tagNo || c.tagNumber || c.earTagNo || c.rfid, "");
+      const key =
+        tag && tag !== "—"
+          ? tag
+          : String(c.cattleId || c.id || c._path || c.path || "");
+      if (key) cattleById.set(key, owner);
+    });
+
+    const counts = new Map<string, number>();
+    cattleById.forEach((owner) => counts.set(owner, (counts.get(owner) || 0) + 1));
+    return counts;
+  }, [registeredCattles, registeredCattle, cattleList]);
+
+  // 4. Canonical sellers
   const { sellers, sellerMap, sellerMapByPhone } = useMemo(() => {
     const map = new Map<string, VerifiedSeller>();
     const byPhone = new Map<string, VerifiedSeller>();
@@ -423,7 +465,22 @@ export function useVerifiedDirectory() {
 
       const rawTime = parseTime(df.createdAt || df.timestamp);
       const phone = rawPhone || fsProfile.phoneNumber || authProfile.phoneNumber || "—";
-      const resolved = resolveName(df.name, df.farmerName, df.fullName, fsProfile.fullName, fsProfile.name, authProfile.displayName);
+      const resolved = resolveName(
+        df.name,
+        df.username,
+        df.userName,
+        df.farmerUsername,
+        df.farmerName,
+        df.fullName,
+        df.displayName,
+        fsProfile.username,
+        fsProfile.userName,
+        fsProfile.fullName,
+        fsProfile.name,
+        fsProfile.displayName,
+        authProfile.displayName,
+        authProfile.name
+      );
       const name = resolved || (phone !== "—" ? `Farmer (${phone})` : `Farmer #${uid.slice(-6).toUpperCase()}`);
       const village = df.village || fsProfile.village || "—";
       const district = df.district || fsProfile.district || "—";
@@ -479,7 +536,22 @@ export function useVerifiedDirectory() {
 
       const rawTime = parseTime(rd.createdAt || rd.timestamp || rd.updatedAt);
       const phone = rawPhone || fsProfile.phoneNumber || authProfile.phoneNumber || "—";
-      const resolved = resolveName(rd.name, rd.farmerName, fsProfile.fullName, fsProfile.name, fsProfile.displayName, authProfile.displayName, authProfile.name);
+      const resolved = resolveName(
+        rd.name,
+        rd.username,
+        rd.userName,
+        rd.farmerUsername,
+        rd.farmerName,
+        rd.fullName,
+        rd.displayName,
+        fsProfile.username,
+        fsProfile.userName,
+        fsProfile.fullName,
+        fsProfile.name,
+        fsProfile.displayName,
+        authProfile.displayName,
+        authProfile.name
+      );
       const name = resolved || (phone !== "—" ? `Farmer (${phone})` : `Farmer #${uid.slice(-6).toUpperCase()}`);
       const village = rd.village || fsProfile.village || authProfile.village || "—";
       const district = rd.district || fsProfile.district || authProfile.district || "—";
@@ -541,7 +613,17 @@ export function useVerifiedDirectory() {
 
       const rawTime = parseTime(f.createdAt);
       const phone = rawPhone || fsProfile.phoneNumber || authProfile.phoneNumber || "—";
-      const resolved = resolveName(f.ownerName, f.farmerName, fsProfile.fullName, fsProfile.name, authProfile.displayName);
+      const resolved = resolveName(
+        f.ownerName,
+        f.farmerName,
+        fsProfile.username,
+        fsProfile.userName,
+        fsProfile.fullName,
+        fsProfile.name,
+        fsProfile.displayName,
+        authProfile.displayName,
+        authProfile.name
+      );
       const name = resolved || (phone !== "—" ? `Farmer (${phone})` : `Farmer #${uid.slice(-6).toUpperCase()}`);
       const village = f.village || fsProfile.village || "—";
       const district = f.district || fsProfile.district || "—";
@@ -596,7 +678,18 @@ export function useVerifiedDirectory() {
 
       const rawTime = parseTime(c.createdAt);
       const phone = rawPhone || fsProfile.phoneNumber || authProfile.phoneNumber || "—";
-      const resolved = resolveName(c.ownerName, c.farmerName, c.sellerName, fsProfile.fullName, fsProfile.name, authProfile.displayName);
+      const resolved = resolveName(
+        c.ownerName,
+        c.farmerName,
+        c.sellerName,
+        fsProfile.username,
+        fsProfile.userName,
+        fsProfile.fullName,
+        fsProfile.name,
+        fsProfile.displayName,
+        authProfile.displayName,
+        authProfile.name
+      );
       const name = resolved || (phone !== "—" ? `Farmer (${phone})` : `Farmer #${uid.slice(-6).toUpperCase()}`);
       const village = c.village || fsProfile.village || "—";
       const district = c.district || fsProfile.district || "—";
@@ -633,7 +726,7 @@ export function useVerifiedDirectory() {
     return { farmers: list, farmerMap: map, farmerMapByPhone: byPhone };
   }, [directFarmers, roleDocs, groupFarms, topFarms, cattleList, cattleCountMap, fsUserByUid, fsUserByPhone, authUserByUid, authUserByPhone]);
 
-  // 7. Registered Farms (Strictly 101 registered farms)
+  // 7. Registered farms
   const farms = useMemo(() => {
     const map = new Map<string, any>();
     [...groupFarms, ...topFarms].forEach((gf: any) => {
@@ -641,21 +734,44 @@ export function useVerifiedDirectory() {
       if (!key || map.has(key)) return;
       map.set(key, gf);
     });
+    firestoreUsers.forEach((user: any) => {
+      if (!user.farms) return;
+      const farms = Array.isArray(user.farms) ? user.farms : [user.farms];
+      farms.forEach((farm: any, index: number) => {
+        if (!farm || !(farm.farmName || farm.name || farm.animal)) return;
+        const key = farm.farmId || farm.id || `user-farm-${user.id || user.uid}-${index}`;
+        if (!map.has(key)) map.set(key, { ...farm, id: key, farmId: key });
+      });
+    });
     return Array.from(map.values());
-  }, [groupFarms, topFarms]);
+  }, [groupFarms, topFarms, firestoreUsers]);
 
-  // 8. Registered Cattle (Strictly 103 cattle)
+  // 8. Registered and marketplace cattle, deduplicated like the Cattle Register.
   const cattle = useMemo(() => {
     const map = new Map<string, any>();
-    [...cattleList, ...cattleMarketplace].forEach((c: any) => {
-      const key = c.cattleId || c.id || c.rfid;
+    [...registeredCattles, ...registeredCattle, ...cattleMarketplace].forEach((c: any) => {
+      const tag = getLocalizedText(c.tagNo || c.tagNumber || c.earTagNo || c.rfid, "");
+      const path = c._path || c.path || "";
+      const key = tag && tag !== "—" ? tag : String(c.cattleId || c.id || path);
       if (!key || map.has(key)) return;
       map.set(key, c);
     });
     return Array.from(map.values());
-  }, [cattleList, cattleMarketplace]);
+  }, [registeredCattles, registeredCattle, cattleMarketplace]);
 
-  const isLoading = (rolesLoading || farmsLoading || authLoading) && farmers.length === 0;
+  const isLoading =
+    rolesLoading ||
+    farmsLoading ||
+    topFarmsLoading ||
+    cattleDetailsLoading ||
+    registeredCattlesLoading ||
+    registeredCattleLoading ||
+    cattleMarketplaceLoading ||
+    farmersLoading ||
+    sellersLoading ||
+    vetsLoading ||
+    usersLoading ||
+    authLoading;
 
   return {
     farmers,
@@ -675,5 +791,8 @@ export function useVerifiedDirectory() {
     vetMap,
     vetMapByPhone,
     isLoading,
+    isError: failedQueries.length > 0,
+    error: failedQueries[0]?.error,
+    refetch: () => Promise.all(sourceQueries.map((query) => query.refetch())),
   };
 }

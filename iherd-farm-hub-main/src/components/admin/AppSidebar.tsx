@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import iherdLogo from "@/assets/iherd-logo-new.png.asset.json";
+import iherdLogo from "@/assets/iherd-logo.webp";
 import {
   LayoutDashboard,
   Users,
@@ -134,7 +134,7 @@ export function AppSidebar() {
       <SidebarHeader className="border-b">
         <div className="flex items-center gap-2 px-2 py-2">
           <img
-            src="https://play-lh.googleusercontent.com/cfoVS1sVUQ7GcwUxpvEhDNghb5ax2l0_Z7TwA4ktRmMj2KytuT8Cd50ELbIwjl4UO5P9hAjmKHu535SOF-4Pufw=w480-h960-rw"
+            src={iherdLogo}
             alt="iHerd logo"
             className="h-9 w-auto shrink-0 object-contain"
           />

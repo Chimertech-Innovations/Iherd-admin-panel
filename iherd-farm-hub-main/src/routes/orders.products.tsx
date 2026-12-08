@@ -86,6 +86,7 @@ const ORDER_STATUS_STEPS = [
 
 async function fetchProductOrders() {
   const endpoints = [API_BASE];
+  let sourceAvailable = false;
   if (API_BASE !== FALLBACK_API_BASE) {
     endpoints.push(FALLBACK_API_BASE);
   }
@@ -99,8 +100,9 @@ async function fetchProductOrders() {
       clearTimeout(timeoutId);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (Array.isArray(data.orders) && data.orders.length > 0) {
-        return data.orders;
+      if (Array.isArray(data.orders)) {
+        sourceAvailable = true;
+        if (data.orders.length > 0) return data.orders;
       }
     } catch (err) {
       console.warn(`Fetch product orders from ${base} notice:`, err);
@@ -114,6 +116,7 @@ async function fetchProductOrders() {
       getDocs(collection(db, "ProductOrders")).catch(() => null),
       getDocs(collection(db, "product_orders")).catch(() => null),
     ]);
+    sourceAvailable ||= pSnap !== null && legacySnap !== null;
 
     const processDoc = (snap: any) => {
       if (!snap) return;
@@ -132,6 +135,10 @@ async function fetchProductOrders() {
     }
   } catch (fbErr) {
     console.warn("Direct Firestore ProductOrders fallback notice:", fbErr);
+  }
+
+  if (!sourceAvailable) {
+    throw new Error("Product orders could not be loaded from the backend or Firebase.");
   }
 
   return [];
@@ -244,7 +251,7 @@ function ProductOrdersPage() {
   const [dispatchedDate, setDispatchedDate] = useState<string>("");
   const [shippingNotes, setShippingNotes] = useState<string>("");
 
-  const { data: orders = [], isLoading } = useQuery({
+  const { data: orders = [], isLoading, error, refetch } = useQuery({
     queryKey: ["adminProductOrders"],
     queryFn: fetchProductOrders,
     staleTime: 15_000,
@@ -373,6 +380,10 @@ function ProductOrdersPage() {
         title="Product Marketplace Orders & Shipping"
         description="Monitor farm hub e-commerce orders, customer shipments, and update live courier tracking information."
         isLoading={isLoading}
+        error={error}
+        onRetry={() => {
+          void refetch();
+        }}
         searchKeys={[
           "id",
           "orderId",

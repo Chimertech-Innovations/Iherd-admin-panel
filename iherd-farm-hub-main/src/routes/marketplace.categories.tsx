@@ -4,8 +4,9 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { collection, doc, getDocs, setDoc, deleteDoc } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { db, storage } from "@/lib/firebase";
-import { getApiBaseUrlSync } from "@/lib/apiClient";
+import { getApiBaseUrlSync, fastFetchBackend } from "@/lib/apiClient";
 import { PageHeader } from "@/components/admin/PageHeader";
+import { DataLoadError } from "@/components/admin/LoadingState";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -158,12 +159,15 @@ function CategoriesPage() {
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
 
   // 1. Fetch Main Categories
-  const { data: categories = [], isLoading: catLoading, refetch: refetchCategories } = useQuery<CategoryItem[]>({
+  const { data: categories = [], isLoading: catLoading, error: catError, refetch: refetchCategories } = useQuery<CategoryItem[]>({
     queryKey: ["product_categories"],
     queryFn: async () => {
+      let sourceSucceeded = false;
+      let sourceError: unknown;
       // Direct Client Firestore SDK
       try {
         const snap = await getDocs(collection(db, "product_marketplace", "main", "categories"));
+        sourceSucceeded = true;
         if (!snap.empty) {
           const list = snap.docs.map((d) => {
             const data = d.data();
@@ -196,20 +200,23 @@ function CategoriesPage() {
           return list;
         }
       } catch (err) {
+        sourceError = err;
         console.warn("Client Firestore categories fetch warning:", err);
       }
 
       // Backend API Fallback
       try {
-        const res = await fetch(`${API_BASE}/api/admin/categories`);
-        if (res.ok) {
-          const json = await res.json();
-          if (Array.isArray(json.categories) && json.categories.length > 0) {
-            return json.categories;
-          }
-        }
+        const json = await fastFetchBackend<{ categories?: CategoryItem[] }>("/api/admin/categories", 10000);
+        if (!Array.isArray(json?.categories)) throw new Error("Categories API did not return a valid response.");
+        sourceSucceeded = true;
+        if (json.categories.length > 0) return json.categories;
       } catch (err) {
+        sourceError = err;
         console.warn("Backend API categories fetch warning:", err);
+      }
+
+      if (!sourceSucceeded) {
+        throw new Error(`Could not load categories.${sourceError instanceof Error ? ` ${sourceError.message}` : ""}`);
       }
 
       // Fallback to static catalog if empty
@@ -232,12 +239,15 @@ function CategoriesPage() {
   });
 
   // 2. Fetch Subcategories
-  const { data: subcategories = [], isLoading: subLoading, refetch: refetchSubcategories } = useQuery<SubCategoryItem[]>({
+  const { data: subcategories = [], isLoading: subLoading, error: subError, refetch: refetchSubcategories } = useQuery<SubCategoryItem[]>({
     queryKey: ["product_subcategories"],
     queryFn: async () => {
+      let sourceSucceeded = false;
+      let sourceError: unknown;
       // Direct Client Firestore SDK
       try {
         const snap = await getDocs(collection(db, "product_marketplace", "main", "subcategories"));
+        sourceSucceeded = true;
         if (!snap.empty) {
           const list = snap.docs.map((d) => {
             const data = d.data();
@@ -264,20 +274,23 @@ function CategoriesPage() {
           return list;
         }
       } catch (err) {
+        sourceError = err;
         console.warn("Client Firestore subcategories fetch warning:", err);
       }
 
       // Backend API Fallback
       try {
-        const res = await fetch(`${API_BASE}/api/admin/subcategories`);
-        if (res.ok) {
-          const json = await res.json();
-          if (Array.isArray(json.subcategories) && json.subcategories.length > 0) {
-            return json.subcategories;
-          }
-        }
+        const json = await fastFetchBackend<{ subcategories?: SubCategoryItem[] }>("/api/admin/subcategories", 10000);
+        if (!Array.isArray(json?.subcategories)) throw new Error("Subcategories API did not return a valid response.");
+        sourceSucceeded = true;
+        if (json.subcategories.length > 0) return json.subcategories;
       } catch (err) {
+        sourceError = err;
         console.warn("Backend API subcategories fetch warning:", err);
+      }
+
+      if (!sourceSucceeded) {
+        throw new Error(`Could not load subcategories.${sourceError instanceof Error ? ` ${sourceError.message}` : ""}`);
       }
 
       // Fallback to static catalog subcategories
@@ -750,21 +763,6 @@ function CategoriesPage() {
 
           <Button
             size="sm"
-            variant="outline"
-            onClick={() => {
-              refetchCategories();
-              refetchSubcategories();
-              toast.success("Refreshed categories and subcategories!");
-            }}
-            className="h-9 gap-1.5 rounded-xl"
-            title="Refresh from Firestore"
-          >
-            <RefreshCw className="h-4 w-4" />
-            <span className="hidden sm:inline">Refresh</span>
-          </Button>
-
-          <Button
-            size="sm"
             onClick={handleOpenAddCategory}
             className="h-9 gap-1.5 rounded-xl bg-primary shadow-sm hover:bg-primary/90"
           >
@@ -857,6 +855,12 @@ function CategoriesPage() {
                           <p className="text-xs text-muted-foreground">Please wait while categories are retrieved</p>
                         </div>
                       </div>
+                    </TableCell>
+                  </TableRow>
+                ) : catError && categories.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="h-48 text-center">
+                      <DataLoadError error={catError} onRetry={() => { void refetchCategories(); }} />
                     </TableCell>
                   </TableRow>
                 ) : filteredCategories.length === 0 ? (
@@ -1032,6 +1036,12 @@ function CategoriesPage() {
                           <p className="text-xs text-muted-foreground">Please wait while subcategories are retrieved</p>
                         </div>
                       </div>
+                    </TableCell>
+                  </TableRow>
+                ) : subError && subcategories.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={5} className="h-48 text-center">
+                      <DataLoadError error={subError} onRetry={() => { void refetchSubcategories(); }} />
                     </TableCell>
                   </TableRow>
                 ) : filteredSubcategories.length === 0 ? (

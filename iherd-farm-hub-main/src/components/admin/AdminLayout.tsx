@@ -43,8 +43,10 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { AppSidebar } from "./AppSidebar";
+import { ActiveQueryStatus } from "./LoadingState";
 import { NotificationBellPopover } from "./NotificationBellPopover";
 import { useAuth } from "@/hooks/useAuth";
+import { environmentLabel, isProductionProject, projectId } from "@/lib/firebase";
 
 export function AdminLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
@@ -137,6 +139,28 @@ export function AdminLayout({ children }: { children: ReactNode }) {
                 <span className="text-xs">⌘</span>K
               </kbd>
             </div>
+            <div
+              className={cn(
+                "hidden items-center gap-2 rounded-md border px-3 py-1.5 sm:flex",
+                isProductionProject
+                  ? "border-red-200 bg-red-50 text-red-900"
+                  : "border-green-200 bg-green-50 text-green-900",
+              )}
+              title={`Firebase project: ${projectId}`}
+            >
+              <span className="text-[10px] font-medium">Firebase</span>
+              <code className="max-w-32 truncate text-[10px]">{projectId}</code>
+              <Badge
+                variant="outline"
+                className={
+                  isProductionProject
+                    ? "border-red-300 bg-white px-1.5 py-0 text-[9px] font-bold text-red-700"
+                    : "border-green-300 bg-white px-1.5 py-0 text-[9px] font-bold text-green-800"
+                }
+              >
+                {isProductionProject ? "PROD" : environmentLabel}
+              </Badge>
+            </div>
             <div className="ml-auto flex items-center gap-2">
               <button
                 type="button"
@@ -186,7 +210,10 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               </DropdownMenu>
             </div>
           </header>
-          <main className="flex-1 p-4 md:p-6 lg:p-8">{children}</main>
+          <main className="flex-1 p-4 md:p-6 lg:p-8">
+            <ActiveQueryStatus />
+            {children}
+          </main>
         </div>
       </div>
 

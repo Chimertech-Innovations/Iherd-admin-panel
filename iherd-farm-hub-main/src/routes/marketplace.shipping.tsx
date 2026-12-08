@@ -46,7 +46,6 @@ import {
   Save,
   Plus,
   Trash2,
-  RefreshCw,
   CheckCircle2,
   HelpCircle,
   Sparkles,
@@ -111,7 +110,7 @@ const ZONE_LABELS: Record<string, { title: string; color: string; desc: string }
 };
 
 function ShippingConfigPage() {
-  const { config, isLoading, refetch, updateConfig } = useShippingConfig();
+  const { config, isLoading, updateConfig } = useShippingConfig();
 
   const [activeZone, setActiveZone] = useState<string>("tamil_nadu");
   const [localConfig, setLocalConfig] = useState<ShippingConfig | null>(null);
@@ -383,15 +382,6 @@ function ShippingConfigPage() {
         description="Configure dynamic delivery charges, mapped state codes, and weight-based shipping slabs stored in /product_marketplace/main/shipping_config/config."
         actions={
           <div className="flex items-center gap-2.5">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              disabled={isLoading}
-              className="gap-2 rounded-xl"
-            >
-              <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} /> Refresh
-            </Button>
             <Button
               size="sm"
               onClick={handleSaveAll}

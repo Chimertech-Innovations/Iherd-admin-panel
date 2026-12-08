@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { DataPage } from "@/components/admin/DataPage";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -12,6 +12,7 @@ import { db } from "@/lib/firebase";
 import { fetchApiJson } from "@/lib/apiClient";
 import { toast } from "sonner";
 import { useVerifiedDirectory } from "@/hooks/useVerifiedDirectory";
+import { useAdminProducts } from "@/hooks/useFirebaseData";
 
 export const Route = createFileRoute("/sellers/")({
   head: () => ({ meta: [{ title: "Sellers Management — iHerd Admin" }] }),
@@ -203,11 +204,22 @@ function AddSellerDialog({ onCreated }: { onCreated?: () => void }) {
 }
 
 function SellersPage() {
-  const { sellers, isLoading } = useVerifiedDirectory();
+  const { sellers, isLoading, error, refetch } = useVerifiedDirectory();
+  const { data: marketplaceProducts = [], isLoading: productsLoading } = useAdminProducts();
 
   const totalSellers = sellers.length;
   const verifiedSellers = sellers.filter((s) => s.verified || s.status === "Active").length;
-  const totalListedProducts = sellers.reduce((acc, s) => acc + (s.products || 0), 0);
+  const totalListedProducts = marketplaceProducts.length;
+  const productsBySeller = useMemo(() => {
+    const counts = new Map<string, number>();
+    marketplaceProducts.forEach((product: any) => {
+      const ownerId = String(
+        product.sellerId || product.sellerUid || product.ownerUid || product.userId || ""
+      ).toLowerCase();
+      if (ownerId) counts.set(ownerId, (counts.get(ownerId) || 0) + 1);
+    });
+    return counts;
+  }, [marketplaceProducts]);
 
   return (
     <div className="space-y-6">
@@ -215,12 +227,14 @@ function SellersPage() {
         title="Seller Management"
         description="All registered marketplace sellers — feed, equipment, medicines, and cattle trading."
         isLoading={isLoading}
+        error={error}
+        onRetry={() => { void refetch(); }}
         searchPlaceholder="Search sellers by store name, owner, phone, or category..."
         searchKeys={["name", "ownerName", "phone", "category", "city", "state"]}
         kpis={[
           { label: "Total Sellers", value: isLoading ? "…" : totalSellers.toLocaleString(), change: "Registered vendors", up: true },
           { label: "Verified Sellers", value: isLoading ? "…" : verifiedSellers.toLocaleString(), change: "Verified vendors", up: true },
-          { label: "Products Listed", value: isLoading ? "…" : totalListedProducts.toLocaleString(), change: "Catalog items", up: true },
+          { label: "Products Listed", value: productsLoading ? "…" : totalListedProducts.toLocaleString(), change: "Catalog items", up: true },
         ]}
         data={sellers}
         rowHref={(row) => `/users/${row.id}`}
@@ -311,7 +325,11 @@ function SellersPage() {
           {
             key: "products",
             label: "Products",
-            render: (row) => <span className="font-medium text-xs">{row.products} items</span>,
+            render: (row) => (
+              <span className="font-medium text-xs">
+                {productsLoading ? "…" : productsBySeller.get(String(row.id).toLowerCase()) || 0} items
+              </span>
+            ),
           },
           {
             key: "joined",

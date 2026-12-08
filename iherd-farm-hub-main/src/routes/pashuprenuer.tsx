@@ -61,7 +61,7 @@ function getYoutubeVideoId(url: string): string | null {
 }
 
 function PashuprenuerPage() {
-  const { courses, isLoading, refetch, saveCourse, deleteCourse, toggleCourseActive } = usePashuprenuerCourses();
+  const { courses, isLoading, saveCourse, deleteCourse, toggleCourseActive } = usePashuprenuerCourses();
 
   const [searchQuery, setSearchQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -183,15 +183,6 @@ function PashuprenuerPage() {
         description="Manage dairy farming entrepreneurship curriculum and YouTube video playlists stored in /pashuprenuer_courses."
         actions={
           <div className="flex items-center gap-2.5">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              disabled={isLoading}
-              className="gap-2 rounded-xl"
-            >
-              <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} /> Refresh
-            </Button>
             <Button
               size="sm"
               onClick={openCreateDialog}

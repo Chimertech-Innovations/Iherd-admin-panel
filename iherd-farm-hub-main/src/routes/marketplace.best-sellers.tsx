@@ -341,7 +341,7 @@ function BestSellersPage() {
             <TableHeader>
               <TableRow className="bg-muted/40 hover:bg-muted/40">
                 <TableHead className="w-16">Image</TableHead>
-                <TableHead>Product Name</TableHead>
+                <TableHead className="min-w-[22rem]">Product Name</TableHead>
                 <TableHead>Product ID</TableHead>
                 <TableHead>Category</TableHead>
                 <TableHead>Price</TableHead>
@@ -397,17 +397,19 @@ function BestSellersPage() {
                         </div>
                       </TableCell>
 
-                      <TableCell>
-                        <div className="space-y-0.5 max-w-xs">
-                          <div className="font-medium text-sm text-foreground flex items-center gap-1.5">
-                            <span className="truncate">{prodName}</span>
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 text-[10px] font-bold bg-amber-500/10 text-amber-600 rounded">
-                              <Flame className="h-2.5 w-2.5" /> Best Seller
-                            </span>
+                      <TableCell className="min-w-[22rem]">
+                        <div className="grid w-full grid-cols-[minmax(0,1fr)_7rem] items-center gap-2">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-sm text-foreground truncate">
+                              {prodName}
+                            </div>
+                            <div className="text-xs text-muted-foreground truncate">
+                              {p.quantity ? `${getLocalizedText(p.quantity)} ${getLocalizedText(p.quantityUnit, "")}` : p.weight ? `${getLocalizedText(p.weight)} ${getLocalizedText(p.weightUnit, "")}` : ""}
+                            </div>
                           </div>
-                          <div className="text-xs text-muted-foreground truncate">
-                            {p.quantity ? `${getLocalizedText(p.quantity)} ${getLocalizedText(p.quantityUnit, "")}` : p.weight ? `${getLocalizedText(p.weight)} ${getLocalizedText(p.weightUnit, "")}` : ""}
-                          </div>
+                          <span className="inline-flex w-28 items-center justify-center gap-0.5 whitespace-nowrap px-1.5 py-0.2 text-[10px] font-bold bg-amber-500/10 text-amber-600 rounded">
+                            <Flame className="h-2.5 w-2.5" /> Best Seller
+                          </span>
                         </div>
                       </TableCell>
 
@@ -705,7 +707,7 @@ function BestSellersPage() {
                         onClick={async () => {
                           await handleToggle(p);
                         }}
-                        className={`h-8 px-3 text-xs font-semibold rounded-xl shrink-0 transition-all ${
+                        className={`h-8 w-28 px-3 text-xs font-semibold rounded-xl shrink-0 transition-all ${
                           isBs
                             ? "bg-amber-500 hover:bg-amber-600 text-white shadow-sm shadow-amber-500/30"
                             : "border border-amber-500/40 text-amber-600 hover:bg-amber-500/10"

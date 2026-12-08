@@ -1,9 +1,11 @@
 import { useState, useMemo, useEffect } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LeafletMap, TileLayerType, DEFAULT_INDIA_CENTER, DEFAULT_INDIA_ZOOM } from "@/components/admin/LeafletMap";
+import { DataLoadError } from "@/components/admin/LoadingState";
 import { GeoEntity, resolveCoordinates, getHaversineDistanceKm } from "@/lib/geoUtils";
 import { useFirebaseCollection, useFirebaseCollectionGroup } from "@/hooks/useFirebaseData";
 import { useAdminUsers } from "@/hooks/useAdminUsers";
+import { useVerifiedDirectory } from "@/hooks/useVerifiedDirectory";
 import { getApiBaseUrlSync, isLocalHostname } from "@/lib/apiClient";
 import { getLocalizedText } from "@/lib/utils";
 import { exportToCsv } from "@/lib/csvExport";
@@ -20,7 +22,6 @@ import {
   Search,
   Navigation,
   Download,
-  RefreshCw,
   Phone,
   ExternalLink,
   X,
@@ -79,10 +80,17 @@ function LiveGeoMapPage() {
   const { data: directFarmers = [], isLoading: farmersLoading } = useFirebaseCollection<any>("farmers");
   const { data: directVets = [], isLoading: vetsLoading } = useFirebaseCollection<any>("vets");
   const { data: directSellers = [], isLoading: sellersLoading } = useFirebaseCollection<any>("sellers");
-  const { data: directCattle = [] } = useFirebaseCollection<any>("cattle_details");
   const { data: groupCattles = [] } = useFirebaseCollectionGroup<any>("cattles");
+  const { data: groupCattle = [] } = useFirebaseCollectionGroup<any>("cattle");
+  const { data: marketplaceCattle = [] } = useFirebaseCollection<any>("cattle-marketplace");
   const { data: groupFarms = [] } = useFirebaseCollectionGroup<any>("farms");
   const { data: topFarms = [] } = useFirebaseCollection<any>("farms");
+  const {
+    farmCount: firebaseFarmCount,
+    farmerCount: firebaseFarmerCount,
+    vetCount: firebaseVetCount,
+    sellerCount: firebaseSellerCount,
+  } = useVerifiedDirectory();
 
   const [backendFarms, setBackendFarms] = useState<any[]>([]);
   const [backendCattle, setBackendCattle] = useState<any[]>([]);
@@ -90,7 +98,9 @@ function LiveGeoMapPage() {
   const [backendVets, setBackendVets] = useState<any[]>([]);
   const [backendSellers, setBackendSellers] = useState<any[]>([]);
   const [backendUsers, setBackendUsers] = useState<any[]>([]);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [backendLoading, setBackendLoading] = useState(true);
+  const [backendError, setBackendError] = useState<Error | null>(null);
+  const [backendRetry, setBackendRetry] = useState(0);
 
   // 2. Interactive Map & Filter States
   const [activeCategory, setActiveCategory] = useState<CategoryFilter>("all");
@@ -110,8 +120,12 @@ function LiveGeoMapPage() {
   const [isLocating, setIsLocating] = useState(false);
 
   // Fetch backend supplementary data
-  const fetchBackendData = async () => {
-    try {
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const fetchBackendData = async () => {
+      setBackendLoading(true);
+      setBackendError(null);
       const primary = getApiBaseUrlSync();
       const endpoints = [
         primary,
@@ -119,71 +133,71 @@ function LiveGeoMapPage() {
         isLocalHostname() ? "http://127.0.0.1:5000" : null,
         "https://iherdadminpanel.onrender.com",
       ].filter(Boolean) as string[];
+      const requests = [
+        { path: "/api/admin/farms", key: "farms", setData: setBackendFarms },
+        { path: "/api/admin/cattle", key: "cattle", setData: setBackendCattle },
+        { path: "/api/admin/farmers", key: "farmers", setData: setBackendFarmers },
+        { path: "/api/admin/vets", key: "vets", setData: setBackendVets },
+        { path: "/api/admin/sellers", key: "sellers", setData: setBackendSellers },
+        { path: "/api/admin/users", key: "users", setData: setBackendUsers },
+      ];
+      let lastError: unknown;
 
       for (const base of endpoints) {
         try {
-          const [fRes, cRes, farmerRes, vRes, sRes, uRes] = await Promise.all([
-            fetch(`${base}/api/admin/farms`).catch(() => null),
-            fetch(`${base}/api/admin/cattle`).catch(() => null),
-            fetch(`${base}/api/admin/farmers`).catch(() => null),
-            fetch(`${base}/api/admin/vets`).catch(() => null),
-            fetch(`${base}/api/admin/sellers`).catch(() => null),
-            fetch(`${base}/api/admin/users`).catch(() => null),
-          ]);
-          if (fRes && fRes.ok) {
-            const fj = await fRes.json();
-            if (Array.isArray(fj.farms)) setBackendFarms(fj.farms);
-            else if (Array.isArray(fj)) setBackendFarms(fj);
+          const responses = await Promise.allSettled(requests.map(async ({ path }) => {
+            const response = await fetch(`${base}${path}`, { signal: controller.signal });
+            if (!response.ok) throw new Error(`${path} returned ${response.status}.`);
+            return response.json();
+          }));
+          if (!active) return;
+
+          let succeeded = 0;
+          let failed = 0;
+          responses.forEach((result, index) => {
+            if (result.status === "rejected") {
+              lastError = result.reason;
+              failed += 1;
+              return;
+            }
+            const payload = result.value;
+            const rows = Array.isArray(payload?.[requests[index].key])
+              ? payload[requests[index].key]
+              : Array.isArray(payload?.data)
+                ? payload.data
+                : Array.isArray(payload)
+                  ? payload
+                  : null;
+            if (rows) {
+              requests[index].setData(rows);
+              succeeded += 1;
+            } else {
+              failed += 1;
+            }
+          });
+          if (succeeded > 0) {
+            setBackendError(failed ? new Error(`${failed} supplementary map request(s) failed.`) : null);
+            setBackendLoading(false);
+            return;
           }
-          if (cRes && cRes.ok) {
-            const cj = await cRes.json();
-            if (Array.isArray(cj.cattle)) setBackendCattle(cj.cattle);
-            else if (Array.isArray(cj)) setBackendCattle(cj);
-          }
-          if (farmerRes && farmerRes.ok) {
-            const farmerJson = await farmerRes.json();
-            if (Array.isArray(farmerJson.farmers)) setBackendFarmers(farmerJson.farmers);
-            else if (Array.isArray(farmerJson.data)) setBackendFarmers(farmerJson.data);
-            else if (Array.isArray(farmerJson)) setBackendFarmers(farmerJson);
-          }
-          if (vRes && vRes.ok) {
-            const vj = await vRes.json();
-            if (Array.isArray(vj.vets)) setBackendVets(vj.vets);
-            else if (Array.isArray(vj.data)) setBackendVets(vj.data);
-            else if (Array.isArray(vj)) setBackendVets(vj);
-          }
-          if (sRes && sRes.ok) {
-            const sj = await sRes.json();
-            if (Array.isArray(sj.sellers)) setBackendSellers(sj.sellers);
-            else if (Array.isArray(sj.data)) setBackendSellers(sj.data);
-            else if (Array.isArray(sj)) setBackendSellers(sj);
-          }
-          if (uRes && uRes.ok) {
-            const uj = await uRes.json();
-            if (Array.isArray(uj.users)) setBackendUsers(uj.users);
-            else if (Array.isArray(uj.data)) setBackendUsers(uj.data);
-            else if (Array.isArray(uj)) setBackendUsers(uj);
-          }
-          break;
-        } catch {}
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          lastError = error;
+        }
       }
-    } catch (e) {
-      console.warn("Backend fetch failed in Map page:", e);
-    }
-  };
 
-  useEffect(() => {
-    fetchBackendData();
-  }, []);
+      if (!active) return;
+      console.warn("Backend fetch failed in Map page:", lastError);
+      setBackendError(lastError instanceof Error ? lastError : new Error("Unable to load supplementary map data."));
+      setBackendLoading(false);
+    };
 
-  const handleRefresh = async () => {
-    setIsRefreshing(true);
-    await fetchBackendData();
-    setTimeout(() => {
-      setIsRefreshing(false);
-      toast.success("Live geo coordinates & entity map refreshed!");
-    }, 400);
-  };
+    void fetchBackendData();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [backendRetry]);
 
   // Get current user geolocation for proximity sorting and radius filtering
   const handleLocateMe = () => {
@@ -611,7 +625,7 @@ function LiveGeoMapPage() {
     });
 
     // --- E. Process Cattle & Livestock ---
-    [...backendCattle, ...directCattle, ...groupCattles].forEach((c: any) => {
+    [...backendCattle, ...groupCattles, ...groupCattle, ...marketplaceCattle].forEach((c: any) => {
       const tagNo = getLocalizedText(c.tagNo || c.tagNumber || c.earTagNo || c.rfid, "");
       const id = tagNo || c.cattleId || c.id || c._path || `cattle_${Math.random()}`;
       const breed = getLocalizedText(c.breed || c.breedType, "Indigenous Cattle");
@@ -651,7 +665,7 @@ function LiveGeoMapPage() {
     });
 
     return list;
-  }, [backendFarms, groupFarms, topFarms, backendFarmers, directFarmers, firestoreUsers, backendUsers, authUsers, backendVets, directVets, backendSellers, directSellers, backendCattle, directCattle, groupCattles]);
+  }, [backendFarms, groupFarms, topFarms, backendFarmers, directFarmers, firestoreUsers, backendUsers, authUsers, backendVets, directVets, backendSellers, directSellers, backendCattle, groupCattles, groupCattle, marketplaceCattle]);
 
   // Extract unique states for dropdown
   const uniqueStates = useMemo(() => {
@@ -664,26 +678,51 @@ function LiveGeoMapPage() {
     return Array.from(states).sort();
   }, [allGeoEntities]);
 
+  const firebaseCattleCount = useMemo(() => {
+    const cattleKeys = new Set<string>();
+    [...backendCattle, ...groupCattles, ...groupCattle, ...marketplaceCattle].forEach(
+      (cattle: any) => {
+        if (!cattle) return;
+        const tag = getLocalizedText(
+          cattle.tagNo || cattle.tagNumber || cattle.earTagNo || cattle.rfid,
+          ""
+        );
+        const docPath = cattle._path || cattle.path || "";
+        const key =
+          tag && tag !== "—"
+            ? tag
+            : String(cattle.cattleId || cattle.id || docPath);
+        if (key && key !== "—") cattleKeys.add(key);
+      }
+    );
+    return cattleKeys.size;
+  }, [backendCattle, groupCattles, groupCattle, marketplaceCattle]);
+
   // 4. Counts by Entity Type
   const counts = useMemo(() => {
-    let farms = 0;
-    let farmers = 0;
-    let vets = 0;
-    let sellers = 0;
-    let cattle = 0;
-    let exactGps = 0;
-
-    allGeoEntities.forEach((e) => {
-      if (e.type === "farm") farms++;
-      if (e.type === "farmer") farmers++;
-      if (e.type === "vet") vets++;
-      if (e.type === "seller") sellers++;
-      if (e.type === "cattle") cattle++;
-      if (e.isExactCoordinate) exactGps++;
-    });
-
-    return { total: allGeoEntities.length, farms, farmers, vets, sellers, cattle, exactGps };
-  }, [allGeoEntities]);
+    const exactGps = allGeoEntities.filter((entity) => entity.isExactCoordinate).length;
+    return {
+      total:
+        firebaseFarmCount +
+        firebaseFarmerCount +
+        firebaseVetCount +
+        firebaseSellerCount +
+        firebaseCattleCount,
+      farms: firebaseFarmCount,
+      farmers: firebaseFarmerCount,
+      vets: firebaseVetCount,
+      sellers: firebaseSellerCount,
+      cattle: firebaseCattleCount,
+      exactGps,
+    };
+  }, [
+    allGeoEntities,
+    firebaseFarmCount,
+    firebaseFarmerCount,
+    firebaseVetCount,
+    firebaseSellerCount,
+    firebaseCattleCount,
+  ]);
 
   // 5. Filtering & Sorting Logic
   const filteredAndSortedEntities = useMemo(() => {
@@ -797,6 +836,15 @@ function LiveGeoMapPage() {
 
   return (
     <div className="relative w-full h-[calc(100vh-3.6rem)] overflow-hidden bg-background">
+      {(backendLoading || backendError) && (
+        <div className="absolute bottom-4 left-4 z-[850] max-w-sm rounded-xl border bg-background/95 p-3 shadow-lg">
+          {backendLoading ? (
+            <p role="status" className="text-sm text-muted-foreground">Loading supplementary map data…</p>
+          ) : (
+            <DataLoadError error={backendError} onRetry={() => setBackendRetry((retry) => retry + 1)} />
+          )}
+        </div>
+      )}
       {/* 1. FULL VIEW LEAFLET MAP (Takes 100% of Viewport) */}
       <div className="absolute inset-0 w-full h-full z-0">
         <LeafletMap
@@ -814,7 +862,7 @@ function LiveGeoMapPage() {
       </div>
 
       {/* 2. FLOATING TOP HORIZONTAL PILLS STRIP OVER MAP */}
-      <div className="absolute top-3 left-3 sm:left-auto sm:right-64 z-[300] flex items-center gap-1.5 bg-background/90 backdrop-blur-md p-1.5 rounded-2xl border shadow-xl max-w-[calc(100vw-180px)] overflow-x-auto scrollbar-none">
+      <div className="absolute top-3 left-3 sm:left-auto sm:right-64 z-[800] flex items-center gap-1.5 bg-background/90 backdrop-blur-md p-1.5 rounded-2xl border shadow-xl max-w-[calc(100vw-180px)] overflow-x-auto scrollbar-none">
         <button
           onClick={() => setActiveCategory("all")}
           className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition shrink-0 ${
@@ -912,15 +960,6 @@ function LiveGeoMapPage() {
               </div>
 
               <div className="flex items-center gap-1">
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="h-7 w-7 rounded-lg text-muted-foreground hover:text-foreground"
-                  onClick={handleRefresh}
-                  title="Refresh Map Data"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin text-primary" : ""}`} />
-                </Button>
                 <Button
                   size="icon"
                   variant="ghost"

@@ -1,5 +1,5 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   ArrowLeft,
   Phone,
@@ -43,7 +43,8 @@ import { StatusBadge } from "@/components/admin/StatusBadge";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { ProfileHero } from "@/components/admin/ProfileHero";
 import { toast } from "sonner";
-import { useFirebaseCollection, useFirebaseCollectionGroup } from "../hooks/useFirebaseData";
+import { getLocalizedText } from "@/lib/utils";
+import { useAdminProducts, useFirebaseCollection, useFirebaseCollectionGroup } from "../hooks/useFirebaseData";
 import { exportToCsv } from "@/lib/csvExport";
 
 const DOCUMENTS = [
@@ -51,13 +52,6 @@ const DOCUMENTS = [
   { name: "PAN Card", type: "ID Proof", uploaded: "Jan 12, 2024", status: "Approved" },
   { name: "Shop Establishment", type: "License", uploaded: "Jan 14, 2024", status: "Approved" },
   { name: "Bank Account Proof", type: "Banking", uploaded: "Jan 20, 2024", status: "Pending" },
-];
-
-const PRODUCTS = [
-  { id: "P-7001", name: "Premium Cattle Feed 50kg", category: "Feed", price: "₹ 1,200", stock: 240, status: "Active" },
-  { id: "P-7002", name: "Mineral Mixture 5kg", category: "Feed", price: "₹ 480", stock: 120, status: "Active" },
-  { id: "P-7003", name: "Calcium Supplement", category: "Medicines", price: "₹ 320", stock: 0, status: "Out of stock" },
-  { id: "P-7004", name: "Milking Machine Pro", category: "Equipment", price: "₹ 38,900", stock: 14, status: "Active" },
 ];
 
 const ORDERS = [
@@ -125,6 +119,16 @@ function SellerDetail() {
   const { data: sellers = [] } = useFirebaseCollection<any>("sellers");
   const { data: users = [] } = useFirebaseCollection<any>("users");
   const { data: roleDocs = [] } = useFirebaseCollectionGroup<any>("roles");
+  const { data: marketplaceProducts = [], isLoading: productsLoading } = useAdminProducts();
+  const sellerProducts = useMemo(
+    () =>
+      marketplaceProducts.filter((product: any) => {
+        const ownerId =
+          product.sellerId || product.sellerUid || product.ownerUid || product.userId || "";
+        return String(ownerId).toLowerCase() === sellerId.toLowerCase();
+      }),
+    [marketplaceProducts, sellerId]
+  );
 
   const rawSeller = sellers.find((s) => s.id === sellerId || s.uid === sellerId);
   const rawUser = users.find((u) => u.id === sellerId || u.uid === sellerId);
@@ -156,7 +160,7 @@ function SellerDetail() {
     id: sellerId,
     name: rawSeller?.name || rawSeller?.shopName || sellerObj?.shopName || sellerObj?.name || rawUser?.displayName || rawUser?.name || "Marketplace Seller",
     category: rawSeller?.category || sellerObj?.category || "Feed & Supplies",
-    products: rawSeller?.products || sellerObj?.products || 0,
+    products: sellerProducts.length,
     gmv: rawSeller?.gmv || "—",
     rating: rawSeller?.rating || 5.0,
     status: rawSeller?.status || rawUser?.status || "Active",
@@ -302,7 +306,7 @@ function SellerDetail() {
         <Card className="p-6 rounded-3xl shadow-sm border-border/60">
           <h3 className="text-base font-semibold mb-4">Business overview</h3>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <StatCard icon={Package} label="Products" value={seller.products} highlight />
+            <StatCard icon={Package} label="Products" value={productsLoading ? "…" : seller.products} highlight />
             <StatCard icon={ShoppingCart} label="Total orders" value={seller.orders} />
             <StatCard icon={TrendingUp} label="GMV (30d)" value={seller.gmv} />
             <StatCard icon={Star} label="Avg rating" value={`${seller.rating} / 5`} />
@@ -393,7 +397,7 @@ function SellerDetail() {
         <Card className="p-6 rounded-3xl shadow-sm border-border/60">
         <Tabs defaultValue="products">
           <TabsList className="inline-flex flex-wrap h-auto w-fit justify-start gap-2 p-1.5 bg-muted/60 [&>*]:data-[state=active]:bg-primary [&>*]:data-[state=active]:text-primary-foreground [&>*]:data-[state=active]:shadow-md">
-            <TabsTrigger value="products">Products ({PRODUCTS.length})</TabsTrigger>
+            <TabsTrigger value="products">Products ({productsLoading ? "…" : seller.products})</TabsTrigger>
             <TabsTrigger value="orders">Orders</TabsTrigger>
             <TabsTrigger value="payouts">Payouts</TabsTrigger>
             <TabsTrigger value="reviews">Reviews & ratings</TabsTrigger>
@@ -413,18 +417,26 @@ function SellerDetail() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {PRODUCTS.map((p) => (
-                    <TableRow key={p.id}>
+                  {productsLoading ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center text-muted-foreground">Loading products…</TableCell>
+                    </TableRow>
+                  ) : sellerProducts.length === 0 ? (
+                    <TableRow>
+                      <TableCell colSpan={5} className="text-center text-muted-foreground">No marketplace products found for this seller.</TableCell>
+                    </TableRow>
+                  ) : sellerProducts.map((p: any) => (
+                    <TableRow key={p.id || p.productId}>
                       <TableCell className="font-medium">
                         <div className="flex items-center gap-2">
                           <Package className="h-3.5 w-3.5 text-muted-foreground" />
-                          {p.name}
+                          {getLocalizedText(p.name || p.title || p.id, "Product")}
                         </div>
                       </TableCell>
-                      <TableCell>{p.category}</TableCell>
-                      <TableCell className="font-semibold">{p.price}</TableCell>
-                      <TableCell>{p.stock}</TableCell>
-                      <TableCell><StatusBadge status={p.status} /></TableCell>
+                      <TableCell>{getLocalizedText(p.category || p.categoryName, "—")}</TableCell>
+                      <TableCell className="font-semibold">₹{Number(p.price || 0).toLocaleString()}</TableCell>
+                      <TableCell>{Number(p.quantity ?? p.stock ?? 0)}</TableCell>
+                      <TableCell><StatusBadge status={getLocalizedText(p.status, "Active")} /></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>

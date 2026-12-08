@@ -1,0 +1,14 @@
+{
+  "name": "iherd-notification-scheduler",
+  "private": true,
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "lint": "node --check index.js"
+  },
+  "dependencies": {
+    "firebase-functions": "^7.4.0"
+  }
+}

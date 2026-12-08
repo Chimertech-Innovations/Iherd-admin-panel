@@ -4,14 +4,19 @@
 let lastCapturedError: { error: unknown; at: number } | undefined;
 const TTL_MS = 5_000;
 
+function isAbortedTransportError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = "code" in error ? error.code : undefined;
+  const message = "message" in error ? error.message : undefined;
+  return (
+    code === "ECONNRESET" ||
+    message === "aborted" ||
+    (typeof message === "string" && message.includes("aborted"))
+  );
+}
+
 function record(error: unknown) {
-  if (
-    error &&
-    typeof error === "object" &&
-    ((error as any).code === "ECONNRESET" || (error as any).message === "aborted" || String((error as any).message).includes("aborted"))
-  ) {
-    return;
-  }
+  if (isAbortedTransportError(error)) return;
   lastCapturedError = { error, at: Date.now() };
 }
 
@@ -24,19 +29,10 @@ if (typeof globalThis.addEventListener === "function") {
 
 if (typeof process !== "undefined" && typeof process.on === "function") {
   process.on("uncaughtException", (err) => {
-    if (err && (err.code === "ECONNRESET" || err.message === "aborted")) return;
+    if (isAbortedTransportError(err)) return;
     record(err);
   });
-  process.on("unhandledRejection", (reason) => {
-    if (
-      reason &&
-      typeof reason === "object" &&
-      ((reason as any).code === "ECONNRESET" || (reason as any).message === "aborted")
-    ) {
-      return;
-    }
-    record(reason);
-  });
+  process.on("unhandledRejection", (reason) => record(reason));
 }
 
 export function consumeLastCapturedError(): unknown {

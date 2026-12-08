@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { getApiBaseUrlSync, fastFetchBackend } from "@/lib/apiClient";
 import { DataPage } from "@/components/admin/DataPage";
 import { StatusBadge } from "@/components/admin/StatusBadge";
@@ -191,24 +191,26 @@ function isWithinTimeFilter(timestamp: any, filter: string): boolean {
 }
 
 function CattleDetailsPage() {
+  const navigate = useNavigate();
   const [timeFilter, setTimeFilter] = useState("all");
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [backendCattle, setBackendCattle] = useState<any[]>([]);
   const [backendLoading, setBackendLoading] = useState(true);
+  const [backendError, setBackendError] = useState<Error | null>(null);
 
   const [selectedCattleDetail, setSelectedCattleDetail] = useState<any | null>(null);
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
 
   // 1. Client Firebase: Nested subcollection cattles & cattle strictly from /users/{userId}/roles/farmer/farms/{farmId}/cattles/{cattleId}
-  const { data: groupCattles = [], isLoading: gcLoading, refetch: refetchGroupCattles } =
+  const { data: groupCattles = [], isLoading: gcLoading } =
     useFirebaseCollectionGroup<any>("cattles");
-  const { data: groupCattleSingular = [], refetch: refetchGroupCattleSingular } =
+  const { data: groupCattleSingular = [], isLoading: gcsLoading } =
     useFirebaseCollectionGroup<any>("cattle");
-  const { data: marketplaceCattles = [] } = useFirebaseCollection<any>("cattle-marketplace");
+  const { data: marketplaceCattles = [], isLoading: marketplaceLoading } =
+    useFirebaseCollection<any>("cattle-marketplace");
 
-  // Topic filter: "all" | "farm" (Farm Herd Data) | "marketplace" (Marketplace Listed Cattle)
-  const [cattleTopicFilter, setCattleTopicFilter] = useState<"all" | "farm" | "marketplace">("all");
+  const [cattleTopicFilter, setCattleTopicFilter] = useState<"all" | "marketplace">("all");
 
   // 2. User & Farm lookups for owner details enrichment
   const { data: usersList = [] } = useFirebaseCollection<any>("users");
@@ -220,19 +222,23 @@ function CattleDetailsPage() {
   const fetchData = async () => {
     try {
       setBackendLoading(true);
+      setBackendError(null);
       const json = await fastFetchBackend<{ cattle?: any[] }>("/api/admin/cattle", 2500);
-      if (Array.isArray(json?.cattle) && json.cattle.length > 0) {
+      if (Array.isArray(json?.cattle)) {
         setBackendCattle(json.cattle);
         return;
       }
 
       // Fallback to generic collection-group endpoint with 2.5s timeout
       const cgJson = await fastFetchBackend<{ data?: any[] }>("/api/admin/collection-group/cattles", 2500);
-      if (Array.isArray(cgJson?.data) && cgJson.data.length > 0) {
+      if (Array.isArray(cgJson?.data)) {
         setBackendCattle(cgJson.data);
+        return;
       }
+      throw new Error("Unable to load cattle from the backend.");
     } catch (e) {
       console.warn("Could not fetch cattle data from backend:", e);
+      setBackendError(e instanceof Error ? e : new Error("Unable to load cattle from the backend."));
     } finally {
       setBackendLoading(false);
     }
@@ -241,13 +247,6 @@ function CattleDetailsPage() {
   useEffect(() => {
     fetchData();
   }, []);
-
-  const handleRefresh = () => {
-    refetchGroupCattles();
-    refetchGroupCattleSingular();
-    fetchData();
-    toast.success("Refreshed livestock records!");
-  };
 
   // Build lookups for Users and Farms
   const usersLookup = useMemo(() => {
@@ -462,6 +461,9 @@ function CattleDetailsPage() {
         cattleMap.set(key, {
           ...existing,
           ...entry,
+          source: existing.source === "marketplace_data" || entry.source === "marketplace_data"
+            ? "marketplace_data"
+            : entry.source,
           milkYield: (entry.milkYield && entry.milkYield !== "—") ? entry.milkYield : existing.milkYield,
           parity: (entry.parity && entry.parity !== "—") ? entry.parity : existing.parity,
           insurance: entry.insurance || existing.insurance,
@@ -488,29 +490,26 @@ function CattleDetailsPage() {
       const tag = getLocalizedText(bc.tagNo || bc.rfid || "", "");
       const key = tag && tag !== "—" ? tag : (bc.id || bc.cattleId || bc.docId);
       if (!key) return;
-      processItem(bc, bc.source || (Number(bc.price || 0) > 0 ? "marketplace_data" : "farm_data"));
+      processItem(bc, bc.source || "farm_data");
     });
 
     return Array.from(cattleMap.values());
   }, [groupCattles, groupCattleSingular, marketplaceCattles, backendCattle, usersLookup, farmsLookup]);
 
-  const farmCattlesCount = useMemo(() => {
-    return allCattle.filter((c) => c.source !== "marketplace_data" && !(Number(c.price || 0) > 0)).length;
-  }, [allCattle]);
-
   const marketplaceCattlesCount = useMemo(() => {
-    return allCattle.filter((c) => c.source === "marketplace_data" || Number(c.price || 0) > 0).length;
-  }, [allCattle]);
+    return new Set(
+      marketplaceCattles
+        .map((c) => c.id || c.cattleId || c.rfid || c.tagNo)
+        .filter(Boolean)
+    ).size;
+  }, [marketplaceCattles]);
 
   // Filtered and Sorted Cattle
   const filteredCattle = useMemo(() => {
     return allCattle
       .filter((c) => {
-        if (cattleTopicFilter === "farm") {
-          return c.source !== "marketplace_data" && !(Number(c.price || 0) > 0);
-        }
         if (cattleTopicFilter === "marketplace") {
-          return c.source === "marketplace_data" || Number(c.price || 0) > 0;
+          return c.source === "marketplace_data";
         }
         return true;
       })
@@ -530,7 +529,8 @@ function CattleDetailsPage() {
   const insuredCount = allCattle.filter((c) => c.insurance).length;
   const uniqueOwnersCount = new Set(allCattle.map((c) => c.ownerUid).filter(Boolean)).size;
 
-  const isLoading = (gcLoading || backendLoading) && allCattle.length === 0;
+  const countSourcesLoading = gcLoading || gcsLoading || marketplaceLoading || backendLoading;
+  const isLoading = countSourcesLoading && allCattle.length === 0;
 
   return (
     <div className="space-y-6">
@@ -550,7 +550,7 @@ function CattleDetailsPage() {
 
         {/* Filter & Sort Controls */}
         <div className="flex items-center flex-wrap gap-2.5">
-          {/* Topic Filter Tabs (Farm Herd Data vs Marketplace) */}
+          {/* Registry and marketplace navigation */}
           <div className="flex items-center gap-1 bg-muted/60 p-1 rounded-2xl border">
             <Button
               type="button"
@@ -562,28 +562,16 @@ function CattleDetailsPage() {
                 cattleTopicFilter === "all" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
               )}
             >
-              All ({allCattle.length})
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={cattleTopicFilter === "farm" ? "default" : "ghost"}
-              onClick={() => setCattleTopicFilter("farm")}
-              className={cn(
-                "h-8 rounded-xl px-3 text-xs font-semibold flex items-center gap-1.5",
-                cattleTopicFilter === "farm" ? "bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm" : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <span>🏡 Farm Herd</span>
-              <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0 h-4 rounded-md font-mono", cattleTopicFilter === "farm" ? "bg-emerald-700 text-white border-transparent" : "")}>
-                {farmCattlesCount}
-              </Badge>
+              All ({countSourcesLoading ? "…" : allCattle.length})
             </Button>
             <Button
               type="button"
               size="sm"
               variant={cattleTopicFilter === "marketplace" ? "default" : "ghost"}
-              onClick={() => setCattleTopicFilter("marketplace")}
+              onClick={() => {
+                setCattleTopicFilter("marketplace");
+                navigate({ to: "/marketplace/cattle" });
+              }}
               className={cn(
                 "h-8 rounded-xl px-3 text-xs font-semibold flex items-center gap-1.5",
                 cattleTopicFilter === "marketplace" ? "bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm" : "text-muted-foreground hover:text-foreground"
@@ -591,7 +579,7 @@ function CattleDetailsPage() {
             >
               <span>🏷️ Marketplace</span>
               <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0 h-4 rounded-md font-mono", cattleTopicFilter === "marketplace" ? "bg-indigo-700 text-white border-transparent" : "")}>
-                {marketplaceCattlesCount}
+                {countSourcesLoading ? "…" : marketplaceCattlesCount}
               </Badge>
             </Button>
           </div>
@@ -626,6 +614,8 @@ function CattleDetailsPage() {
         title="Cattle Details Directory"
         description="Comprehensive animal specifications, RFID ear tags, verified camera proofs, daily milk yield, and owner information."
         exportFilename="iherd_cattle_details"
+        error={backendError}
+        onRetry={() => { void fetchData(); }}
         customExportColumns={[
           { header: "Tag No / RFID", accessor: (r) => r.tagNo || r.rfid || r.id },
           { header: "Cattle ID", accessor: (r) => r.cattleId || r.id },
@@ -668,7 +658,7 @@ function CattleDetailsPage() {
         statusKey="statusFilter"
         isLoading={isLoading}
         kpis={[
-          { label: "Total Cattle Registered", value: isLoading ? "…" : totalCattleCount.toLocaleString() },
+          { label: "Total Cattle Registered", value: countSourcesLoading ? "…" : totalCattleCount.toLocaleString() },
           { label: "High Yield Cattle (>12L)", value: isLoading ? "…" : highYieldCattleCount.toLocaleString() },
           { label: "Insured Livestock", value: isLoading ? "…" : insuredCount.toLocaleString() },
           { label: "Registered Owners", value: isLoading ? "…" : uniqueOwnersCount.toLocaleString() },
@@ -724,7 +714,7 @@ function CattleDetailsPage() {
                         </span>
                       )}
                     </div>
-                    {r.source === "marketplace_data" || Number(r.price || 0) > 0 ? (
+                    {r.source === "marketplace_data" ? (
                       <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-4 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200">
                         Marketplace
                       </Badge>

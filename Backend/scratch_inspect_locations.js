@@ -1,8 +1,20 @@
 const { initializeApp, cert } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
-const serviceAccount = require("./serviceAccountKey.json");
+const fs = require("fs");
+const path = require("path");
 
-initializeApp({ credential: cert(serviceAccount) });
+const serviceAccountPath = path.join(__dirname, "serviceAccountKey.json");
+if (fs.existsSync(serviceAccountPath)) {
+  const serviceAccount = require(serviceAccountPath);
+  initializeApp({
+    credential: cert(serviceAccount),
+    projectId: serviceAccount.project_id,
+  });
+} else {
+  initializeApp({
+    projectId: process.env.VITE_FIREBASE_PROJECT_ID || "auth-b404a",
+  });
+}
 const db = getFirestore();
 
 async function run() {

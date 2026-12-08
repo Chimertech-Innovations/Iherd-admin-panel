@@ -14,6 +14,7 @@ import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { AdminLayout } from "@/components/admin/AdminLayout";
 import { AuthProvider, useAuth } from "../hooks/useAuth";
+import { getApiBaseUrlSync } from "@/lib/apiClient";
 
 function NotFoundComponent() {
   return (
@@ -143,7 +144,7 @@ function RootContent() {
 
   // Pre-warm the backend immediately upon app load
   useEffect(() => {
-    fetch("https://iherdadminpanel.onrender.com/ping").catch(() => {});
+    fetch(`${getApiBaseUrlSync()}/ping`).catch(() => {});
   }, []);
 
   useEffect(() => {

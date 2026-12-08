@@ -38,6 +38,7 @@ export const Route = createFileRoute("/orders/cattle")({
 
 async function fetchCattleOrders() {
   const ordersMap = new Map<string, any>();
+  let sourceAvailable = false;
 
   // 1. Backend REST API (with 4.5s safe timeout, fresh=true)
   try {
@@ -49,6 +50,7 @@ async function fetchCattleOrders() {
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.orders)) {
+        sourceAvailable = true;
         data.orders.forEach((o: any) => {
           const key = o.orderId || o.cattleOrderId || o.id;
           ordersMap.set(key, o);
@@ -66,6 +68,7 @@ async function fetchCattleOrders() {
       getDocs(collection(db, "cattle_orders")).catch(() => null),
       getDocs(collection(db, "received_orders")).catch(() => null),
     ]);
+    sourceAvailable ||= cSnap !== null && legacySnap !== null && rSnap !== null;
 
     const processDoc = (docSnap: any) => {
       if (!docSnap) return;
@@ -106,6 +109,10 @@ async function fetchCattleOrders() {
     processDoc(rSnap);
   } catch (clientErr) {
     console.warn("Client Firestore cattle orders fallback warning:", clientErr);
+  }
+
+  if (!sourceAvailable) {
+    throw new Error("Cattle orders could not be loaded from the backend or Firebase.");
   }
 
   const list = Array.from(ordersMap.values());
@@ -157,7 +164,7 @@ function CattleOrdersPage() {
   const [selectedImagePreview, setSelectedImagePreview] = useState<{ url: string; title: string } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const { data: orders = [], isLoading } = useQuery({
+  const { data: orders = [], isLoading, error, refetch } = useQuery({
     queryKey: ["adminCattleOrders"],
     queryFn: fetchCattleOrders,
     staleTime: 15_000,
@@ -193,6 +200,10 @@ function CattleOrdersPage() {
         description="Buyer–Seller cattle marketplace transactions, escrow deposits, and verified livestock deliveries."
         primaryAction=""
         isLoading={isLoading}
+        error={error}
+        onRetry={() => {
+          void refetch();
+        }}
         hideStatusFilter={true}
         filters={[]}
         statusKey="status"

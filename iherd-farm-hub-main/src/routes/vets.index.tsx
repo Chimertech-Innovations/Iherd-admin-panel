@@ -9,7 +9,7 @@ export const Route = createFileRoute("/vets/")({
 });
 
 function VetsPage() {
-  const { vets, isLoading } = useVerifiedDirectory();
+  const { vets, isLoading, error, refetch } = useVerifiedDirectory();
 
   const totalVets = vets.length;
 
@@ -19,6 +19,8 @@ function VetsPage() {
         title="Veterinarian Management"
         description="Approve certifications, qualifications, and manage veterinary doctors across iHerd."
         isLoading={isLoading}
+        error={error}
+        onRetry={() => { void refetch(); }}
         searchPlaceholder="Search doctors by name, clinic, phone, or location..."
         searchKeys={["name", "clinic", "phone", "qualification", "city", "state"]}
         filters={["Pending Verification", "Inactive"]}

@@ -9,6 +9,22 @@ const DEFAULT_RENDER_BACKEND = "https://iherdadminpanel.onrender.com";
 let resolvedApiBase: string | null = null;
 let resolvingPromise: Promise<string> | null = null;
 
+function configuredApiUrl(): string | undefined {
+  const value =
+    (import.meta.env.VITE_API_URL as string | undefined) ||
+    (import.meta.env.VITE_API_BASE_URL as string | undefined);
+  return value?.trim().replace(/\/$/, "") || undefined;
+}
+
+function isLoopbackApiUrl(value: string): boolean {
+  try {
+    const hostname = new URL(value).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  } catch {
+    return false;
+  }
+}
+
 export function isLocalHostname(): boolean {
   if (typeof window === "undefined") return false;
   const host = window.location.hostname;
@@ -30,15 +46,14 @@ export async function getApiBaseUrl(): Promise<string> {
 
   resolvingPromise = (async () => {
     const isLocal = isLocalHostname();
+    const envUrl = configuredApiUrl();
 
     if (isLocal) {
-      // In local development, use local backend on port 5000
-      resolvedApiBase = "http://localhost:5000";
+      resolvedApiBase = envUrl || "http://localhost:5000";
       return resolvedApiBase;
     }
 
-    const envUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "");
-    if (envUrl && !envUrl.includes("localhost") && !envUrl.includes("127.0.0.1")) {
+    if (envUrl && !isLoopbackApiUrl(envUrl)) {
       resolvedApiBase = envUrl;
       return envUrl;
     }
@@ -58,12 +73,12 @@ export async function getApiBaseUrl(): Promise<string> {
 export function getApiBaseUrlSync(): string {
   if (resolvedApiBase) return resolvedApiBase;
   const isLocal = isLocalHostname();
+  const envUrl = configuredApiUrl();
   if (isLocal) {
-    return "http://localhost:5000";
+    return envUrl || "http://localhost:5000";
   }
 
-  const envUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "");
-  if (envUrl && !envUrl.includes("localhost") && !envUrl.includes("127.0.0.1")) {
+  if (envUrl && !isLoopbackApiUrl(envUrl)) {
     return envUrl;
   }
 
@@ -74,9 +89,9 @@ export function getApiBaseUrlSync(): string {
  * High-speed backend JSON fetch helper with an adaptable timeout.
  * Allows sufficient time for Render free-tier cold-start wakeups while avoiding infinite hangs.
  */
-export async function fastFetchBackend<T = any>(
+export async function fastFetchBackend<T = unknown>(
   pathOrUrl: string,
-  timeoutMs = 25000
+  timeoutMs = 25000,
 ): Promise<T | null> {
   const base = getApiBaseUrlSync();
   const url = pathOrUrl.startsWith("http")
@@ -103,11 +118,11 @@ export async function fastFetchBackend<T = any>(
 /**
  * Resilient JSON fetch helper with automatic cold-start retry and timeout
  */
-export async function fetchApiJson<T = any>(
+export async function fetchApiJson<T = unknown>(
   path: string,
   options?: RequestInit,
   timeoutMs = 30000,
-  maxRetries = 2
+  maxRetries = 2,
 ): Promise<T> {
   const base = await getApiBaseUrl();
   const cleanPath = path.startsWith("/") ? path : `/${path}`;
@@ -132,7 +147,10 @@ export async function fetchApiJson<T = any>(
 
       if (!res.ok) {
         // If Render is currently booting up (502/503/504), wait and retry
-        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < maxRetries) {
+        if (
+          (res.status === 502 || res.status === 503 || res.status === 504) &&
+          attempt < maxRetries
+        ) {
           await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
           continue;
         }
@@ -141,7 +159,7 @@ export async function fetchApiJson<T = any>(
       }
 
       return await res.json();
-    } catch (error: any) {
+    } catch (error: unknown) {
       clearTimeout(timeoutId);
       if (attempt < maxRetries) {
         await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));

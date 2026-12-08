@@ -42,6 +42,7 @@ const DEFAULT_CATTLE_IMAGE =
   "https://images.unsplash.com/photo-1546445317-29f4545e9d53?auto=format&fit=crop&w=300&q=80";
 
 async function fetchPaymentsData() {
+  let backendResult: { payments: any[]; summary: any } | undefined;
   // 1. Try Backend API first (with 6s safe timeout)
   try {
     const controller = new AbortController();
@@ -50,11 +51,12 @@ async function fetchPaymentsData() {
     clearTimeout(timer);
     if (res.ok) {
       const data = await res.json();
-      if (Array.isArray(data.payments) && data.payments.length > 0) {
-        return {
+      if (Array.isArray(data.payments)) {
+        backendResult = {
           payments: data.payments,
           summary: data.summary || {},
         };
+        if (data.payments.length > 0) return backendResult;
       }
     }
   } catch (err) {
@@ -67,6 +69,7 @@ async function fetchPaymentsData() {
       getDocs(collection(db, "ProductOrders")).catch(() => null),
       getDocs(collection(db, "CattleOrders")).catch(() => null),
     ]);
+    const firestoreAvailable = pSnap !== null && cSnap !== null;
 
     const fallbackTxns: any[] = [];
     pSnap?.docs?.forEach((d) => {
@@ -159,11 +162,16 @@ async function fetchPaymentsData() {
         },
       };
     }
+
+    if (firestoreAvailable) {
+      return { payments: [], summary: {} };
+    }
   } catch (fbErr) {
     console.warn("Direct Firestore fallback error in payments:", fbErr);
   }
 
-  return { payments: [], summary: {} };
+  if (backendResult) return backendResult;
+  throw new Error("Payments could not be loaded from the backend or Firebase.");
 }
 
 function formatDateTime(val: any) {
@@ -195,7 +203,7 @@ function PaymentsPage() {
   const [selectedTxn, setSelectedTxn] = useState<any | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["adminPayments"],
     queryFn: fetchPaymentsData,
     staleTime: 15_000,
@@ -247,6 +255,10 @@ function PaymentsPage() {
         description="Transactions, payouts, and customer settlements from Product and Cattle marketplace orders."
         primaryAction=""
         isLoading={isLoading}
+        error={error}
+        onRetry={() => {
+          void refetch();
+        }}
         filters={["Product", "Cattle"]}
         statusKey="itemType"
         statusOptions={["Product", "Cattle"]}

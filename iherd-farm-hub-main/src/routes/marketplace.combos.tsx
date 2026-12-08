@@ -40,7 +40,6 @@ import {
   Sparkles,
   Edit,
   Trash2,
-  RefreshCw,
   CheckCircle2,
   Power,
   Upload,
@@ -107,7 +106,7 @@ const LANG_CONFIG: { code: LangCode; label: string; flag: string }[] = [
 ];
 
 function CombosPage() {
-  const { combos, isLoading, refetch, saveCombo, deleteCombo, toggleComboActive } = useCombos();
+  const { combos, isLoading, saveCombo, deleteCombo, toggleComboActive } = useCombos();
   const { categories = [] } = useProductCategories();
   const { subcategories = [] } = useProductSubcategories();
 
@@ -1106,16 +1105,6 @@ function CombosPage() {
         description="Add, edit, and publish combo package bundles stored in /product_marketplace/main/combos."
         actions={
           <div className="flex items-center gap-2.5">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              disabled={isLoading}
-              className="gap-2 rounded-xl"
-            >
-              <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
             <Button
               variant="outline"
               size="sm"

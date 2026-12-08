@@ -1,0 +1,14 @@
+// Merge these match blocks inside the deployed
+// match /databases/{database}/documents block. Do not deploy this fragment as
+// a replacement for the app's complete Firestore rules.
+match /notification_device_tokens/{tokenId} {
+  allow read, write: if false;
+}
+
+match /push_notifications/{notificationId} {
+  allow read, write: if false;
+
+  match /delivery_results/{resultId} {
+    allow read, write: if false;
+  }
+}

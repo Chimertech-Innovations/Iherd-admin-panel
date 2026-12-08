@@ -19,7 +19,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  RefreshCw,
   ImageOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -53,14 +52,15 @@ export interface StorageFile {
 
 async function fetchStorage() {
   let backendData: any = null;
+  let backendError: Error | null = null;
   try {
     const apiBase = await getApiBaseUrl();
     const res = await fetch(`${apiBase}/api/admin/storage`);
-    if (res.ok) {
-      backendData = await res.json();
-    }
+    if (!res.ok) throw new Error(`Storage API returned ${res.status}.`);
+    backendData = await res.json();
   } catch (err) {
     console.warn("Backend /api/admin/storage request failed:", err);
+    backendError = err instanceof Error ? err : new Error("Unable to load storage data.");
   }
 
   let userImages: StorageFile[] = backendData?.userImages || [];
@@ -116,6 +116,10 @@ async function fetchStorage() {
     }
   }
 
+  if (!backendData) {
+    throw backendError || new Error("Unable to load storage data.");
+  }
+
   const allBanners = [...offerBanners, ...otherBanners];
   const totals = {
     userImages: userImages.length,
@@ -142,7 +146,7 @@ async function fetchStorage() {
     offerBanners,
     otherBanners,
     totals,
-    error: backendData?.error || null,
+    error: backendData?.error || backendError,
   };
 }
 
@@ -365,7 +369,7 @@ function StoragePage() {
   const [previewFile, setPreviewFile] = useState<StorageFile | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const { data, isLoading, isFetching, error, refetch } = useQuery({
+  const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["adminStorage"],
     queryFn: fetchStorage,
     staleTime: 30_000,
@@ -390,6 +394,29 @@ function StoragePage() {
     
     { id: "invoices", label: "Invoices", value: totals.invoices, icon: FileText, tint: "bg-info/10 text-info" },
   ];
+  const storageLoadError = error || data?.error;
+  const storageErrorPanel = (
+    <Card className="p-8 rounded-2xl border-destructive/20 bg-destructive/5 text-center">
+      <p className="text-destructive font-semibold text-base">Storage Access Notice</p>
+      <p className="text-sm text-muted-foreground mt-2 max-w-xl mx-auto">
+        {data?.error?.message || String(error)}
+      </p>
+      <p className="text-xs text-muted-foreground mt-3">
+        To enable full direct GCS bucket scanning, ensure the Firebase Service Account has the{" "}
+        <strong>Storage Admin</strong> or <strong>Storage Object Viewer</strong> role in Google Cloud IAM.
+      </p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="mt-4"
+        disabled={isLoading}
+        onClick={() => { void refetch(); }}
+      >
+        {isLoading ? "Retrying…" : "Try again"}
+      </Button>
+    </Card>
+  );
 
   const allStorageFiles: StorageFile[] = [
     ...(data?.userImages ?? []),
@@ -429,17 +456,6 @@ function StoragePage() {
         description="All files stored in Firebase Storage across UserImages, invoices, cattle-marketplace, marketplace, and promotional banner paths."
         actions={
           <div className="flex items-center gap-2.5">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => refetch()}
-              disabled={isFetching}
-              className="gap-1.5"
-              title="Refresh Storage data"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`} />
-              Refresh
-            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -499,18 +515,9 @@ function StoragePage() {
         />
       </div>
 
-      {error || data?.error ? (
-        <Card className="p-8 rounded-2xl border-destructive/20 bg-destructive/5 text-center">
-          <p className="text-destructive font-semibold text-base">Storage Access Notice</p>
-          <p className="text-sm text-muted-foreground mt-2 max-w-xl mx-auto">
-            {data?.error?.message || String(error)}
-          </p>
-          <p className="text-xs text-muted-foreground mt-3">
-            💡 To enable full direct GCS bucket scanning: ensure your Firebase Service Account has the{" "}
-            <strong>Storage Admin</strong> or <strong>Storage Object Viewer</strong> role in Google Cloud IAM.
-          </p>
-        </Card>
-      ) : (
+      {error && !data ? storageErrorPanel : (
+      <>
+        {storageLoadError && storageErrorPanel}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
           <TabsList className="mb-5 flex flex-wrap gap-1 bg-muted/60 p-1 rounded-xl">
             <TabsTrigger value="offerBanners" className="rounded-lg text-xs font-medium">
@@ -573,6 +580,7 @@ function StoragePage() {
             )}
           </TabsContent>
         </Tabs>
+      </>
       )}
 
       {/* Lightbox / Image Preview Modal */}

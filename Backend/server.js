@@ -1,8 +1,9 @@
 require("dotenv").config();
 const express = require("express");
-const { initializeApp, cert } = require("firebase-admin/app");
+const { initializeApp, cert, getApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const cors = require("cors");
+const cron = require("node-cron");
 const path = require("path");
 const fs = require("fs");
 
@@ -46,6 +47,7 @@ app.get("/", (req, res) => {
 });
 
 // Initialize Firebase Admin SDK
+const firebaseProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID;
 const bucketName = process.env.VITE_FIREBASE_STORAGE_BUCKET || "auth-b404a.appspot.com";
 try {
   const serviceAccountPath = path.join(__dirname, "serviceAccountKey.json");
@@ -53,16 +55,16 @@ try {
     const serviceAccount = require(serviceAccountPath);
     initializeApp({
       credential: cert(serviceAccount),
-      projectId: process.env.VITE_FIREBASE_PROJECT_ID || serviceAccount.project_id || "auth-b404a",
+      projectId: firebaseProjectId || serviceAccount.project_id || "auth-b404a",
       storageBucket: bucketName
     });
     console.log(`Firebase Admin SDK initialized with Storage Bucket: ${bucketName}`);
   } else {
     initializeApp({
-      projectId: process.env.VITE_FIREBASE_PROJECT_ID || "auth-b404a",
+      projectId: firebaseProjectId || "auth-b404a",
       storageBucket: bucketName
     });
-    console.log(`Firebase Admin SDK initialized using defaults with Project ID: ${process.env.VITE_FIREBASE_PROJECT_ID}`);
+    console.log(`Firebase Admin SDK initialized using defaults with Project ID: ${firebaseProjectId || "auth-b404a"}`);
   }
 } catch (error) {
   console.error("Error initializing Firebase Admin SDK:", error);
@@ -70,6 +72,14 @@ try {
 
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getStorage } = require("firebase-admin/storage");
+const {
+  createNotificationApi,
+  isProductionFirebaseProject,
+  runLocalNotificationScheduler,
+} = require("./notificationApi");
+const { startCampaignScheduler } = require("./campaignScheduler");
+
+createNotificationApi(app);
 
 // Helper: list all files under a storage prefix with download tokens
 async function listFilesUnderPrefix(bucket, prefix) {
@@ -4259,13 +4269,65 @@ app.get("/api/admin/collection/*path", async (req, res) => {
 // Collections: /banners/offer_banners/items & /banners/ads_banners/items
 // ==========================================
 
+const normalizeBannerProfile = (profile) => {
+  const normalized = String(profile || "").trim().toLowerCase();
+  if (normalized === "veterinarian") return "vet";
+  if (normalized === "vendor") return "seller";
+  return normalized;
+};
+
+const normalizeBannerProfiles = (profiles, bannerType) => {
+  const allowedProfiles = bannerType === "offer_banners"
+    ? ["farmer", "vet", "seller"]
+    : ["farmer", "vet", "seller", "buyer"];
+  const values = Array.isArray(profiles)
+    ? profiles
+    : profiles
+      ? [profiles]
+      : ["farmer", "vet", "seller"];
+
+  return [...new Set(values.map(normalizeBannerProfile))]
+    .filter((profile) => allowedProfiles.includes(profile));
+};
+
+const filterBannerPayloadByProfile = (payload, profile) => {
+  if (!profile) return payload;
+
+  const matchesProfile = (banner) =>
+    banner.isActive !== false &&
+    normalizeBannerProfiles(banner.profiles, banner.bannerType).includes(profile);
+  const banners = (payload.banners || []).filter(matchesProfile);
+
+  if (!Array.isArray(payload.offerBanners) && !Array.isArray(payload.adsBanners)) {
+    return { ...payload, banners, count: banners.length };
+  }
+
+  const offerBanners = (payload.offerBanners || []).filter(matchesProfile);
+  const adsBanners = (payload.adsBanners || []).filter(matchesProfile);
+  return {
+    ...payload,
+    banners,
+    offerBanners,
+    adsBanners,
+    count: banners.length,
+  };
+};
+
 // 1. Fetch Banners (Offer Banners, Ads Banners, or All)
 app.get("/api/admin/banners", async (req, res) => {
   try {
     const { type } = req.query; // 'offer_banners' | 'ads_banners' | undefined
+    const requestedProfileValue = req.query.profile || req.query.role;
+    const requestedProfile = requestedProfileValue
+      ? normalizeBannerProfile(requestedProfileValue)
+      : null;
+    if (requestedProfile && !["farmer", "vet", "seller", "buyer"].includes(requestedProfile)) {
+      return res.status(400).json({ error: `Unsupported banner profile: ${requestedProfileValue}` });
+    }
+
     const cacheKey = `admin_banners_${type || "all"}`;
     const cached = getCached(cacheKey, 600000);
-    if (cached) return res.json(cached);
+    if (cached) return res.json(filterBannerPayloadByProfile(cached, requestedProfile));
 
     const db = getFirestore();
 
@@ -4281,7 +4343,7 @@ app.get("/api/admin/banners", async (req, res) => {
           imageUrl: d.imageUrl || d.image || "",
           isActive: d.isActive !== undefined ? Boolean(d.isActive) : true,
           priority: typeof d.priority === "number" ? d.priority : parseInt(d.priority, 10) || 1,
-          profiles: Array.isArray(d.profiles) ? d.profiles : (d.profiles ? [d.profiles] : ["farmer", "vet", "seller"]),
+          profiles: normalizeBannerProfiles(d.profiles, bannerType),
           title: d.title || doc.id,
           createdAt: d.createdAt || d.timestamp || null,
           updatedAt: d.updatedAt || null,
@@ -4295,7 +4357,7 @@ app.get("/api/admin/banners", async (req, res) => {
       offers.sort((a, b) => (a.priority || 999) - (b.priority || 999));
       const payload = { banners: offers, count: offers.length, type: "offer_banners" };
       setCache(cacheKey, payload);
-      return res.json(payload);
+      return res.json(filterBannerPayloadByProfile(payload, requestedProfile));
     }
 
     if (type === "ads_banners") {
@@ -4303,7 +4365,7 @@ app.get("/api/admin/banners", async (req, res) => {
       ads.sort((a, b) => (a.priority || 999) - (b.priority || 999));
       const payload = { banners: ads, count: ads.length, type: "ads_banners" };
       setCache(cacheKey, payload);
-      return res.json(payload);
+      return res.json(filterBannerPayloadByProfile(payload, requestedProfile));
     }
 
     const [offers, ads] = await Promise.all([
@@ -4319,7 +4381,7 @@ app.get("/api/admin/banners", async (req, res) => {
       count: combined.length,
     };
     setCache(cacheKey, payload);
-    res.json(payload);
+    res.json(filterBannerPayloadByProfile(payload, requestedProfile));
   } catch (err) {
     console.error("Error in GET /api/admin/banners:", err);
     res.status(500).json({ error: err.message, banners: [] });
@@ -4346,24 +4408,38 @@ app.post("/api/admin/banners", async (req, res) => {
     }
 
     const normalizedType = bannerType === "ads_banners" ? "ads_banners" : "offer_banners";
+    const targetProfiles = normalizeBannerProfiles(profiles, normalizedType);
+    if (targetProfiles.length === 0) {
+      return res.status(400).json({ error: "Select at least one supported target role for this banner." });
+    }
     const docId = (id && String(id).trim()) ? String(id).trim() : `banner_${Date.now()}`;
 
     const db = getFirestore();
     const docRef = db.collection("banners").doc(normalizedType).collection("items").doc(docId);
+    const priorityValue = Number(priority) || 1;
+    const existingBanners = await docRef.parent.get();
+    const conflictingBanner = existingBanners.docs.find(
+      (bannerDoc) =>
+        bannerDoc.id !== docId &&
+        Number(bannerDoc.data().priority || 1) === priorityValue
+    );
+    if (conflictingBanner) {
+      return res.status(409).json({
+        error: `Priority ${priorityValue} is already assigned to another banner.`,
+      });
+    }
 
     const payload = {
       actionType: String(actionType || (normalizedType === "offer_banners" ? "product" : "screen")).trim(),
       actionValue: String(actionValue || "").trim(),
       imageUrl: String(imageUrl).trim(),
       isActive: Boolean(isActive),
-      priority: Number(priority) || 1,
+      priority: priorityValue,
+      profiles: targetProfiles,
     };
 
-    if (normalizedType === "ads_banners") {
-      payload.profiles = Array.isArray(profiles) ? profiles : ["farmer", "vet", "seller"];
-    }
-
     await docRef.set(payload, { merge: true });
+    clearCache();
 
     res.json({
       success: true,
@@ -4392,10 +4468,24 @@ app.put("/api/admin/banners/:type/:id", async (req, res) => {
     delete updateData.createdAt;
     delete updateData.updatedAt;
 
-    if (updateData.priority !== undefined) updateData.priority = Number(updateData.priority) || 1;
+    if (updateData.priority !== undefined) {
+      updateData.priority = Number(updateData.priority) || 1;
+      const existingBanners = await docRef.parent.get();
+      const conflictingBanner = existingBanners.docs.find(
+        (bannerDoc) =>
+          bannerDoc.id !== docId &&
+          Number(bannerDoc.data().priority || 1) === updateData.priority
+      );
+      if (conflictingBanner) {
+        return res.status(409).json({
+          error: `Priority ${updateData.priority} is already assigned to another banner.`,
+        });
+      }
+    }
     if (updateData.isActive !== undefined) updateData.isActive = Boolean(updateData.isActive);
 
     await docRef.set(updateData, { merge: true });
+    clearCache();
 
     res.json({
       success: true,
@@ -5119,8 +5209,33 @@ process.on("unhandledRejection", (reason) => {
 });
 
 const PORT = process.env.PORT || 5000;
+const SCHEDULER_CRON_EXPRESSION = "* * * * *";
 const server = app.listen(PORT, "0.0.0.0", () => {
   console.log(`Backend server running on http://127.0.0.1:${PORT}`);
+  let activeProjectId = firebaseProjectId || process.env.GOOGLE_CLOUD_PROJECT || "unknown";
+  try {
+    activeProjectId = getApp().options.projectId || activeProjectId;
+  } catch (error) {
+    console.warn("[CampaignScheduler] Could not resolve active Firebase project ID:", error.message);
+  }
+  const isProductionProject = isProductionFirebaseProject();
+  const allowSchedulerOnProduction =
+    String(process.env.ALLOW_SCHEDULER_ON_PROD || "false").trim().toLowerCase() === "true";
+  console.log(`[CampaignScheduler] Active Firebase project: ${activeProjectId}.`);
+  console.log(`[CampaignScheduler] Cron expression: "${SCHEDULER_CRON_EXPRESSION}".`);
+  if (isProductionProject && !allowSchedulerOnProduction) {
+    console.warn(
+      "[CampaignScheduler] Scheduler skipped: production Firebase project/environment; " +
+      "set ALLOW_SCHEDULER_ON_PROD=true to explicitly override.",
+    );
+  } else {
+    console.log("[CampaignScheduler] Scheduler started.");
+    startCampaignScheduler({
+      cron,
+      runDue: runLocalNotificationScheduler,
+      cronExpression: SCHEDULER_CRON_EXPRESSION,
+    });
+  }
   
   // Safe initial pre-warm without memory leak interval
   setTimeout(() => {

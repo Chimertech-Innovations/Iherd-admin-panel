@@ -9,10 +9,12 @@ export const Route = createFileRoute("/farmers/")({
 });
 
 function FarmersPage() {
-  const { farmers: allFarmers, isLoading } = useVerifiedDirectory();
+  const { farmers: allFarmers, isLoading, error, refetch } = useVerifiedDirectory();
 
   const totalFarmers = allFarmers.length;
-  const activeFarmers = allFarmers.filter((f) => f.status.toLowerCase() === "active" || !f.status).length;
+  const activeFarmers = allFarmers.filter(
+    (f) => f.status.toLowerCase() === "active" || !f.status,
+  ).length;
   const farmersWithFarms = allFarmers.filter((f) => f.hasFarm).length;
   const farmersWithCattle = allFarmers.filter((f) => f.cattleCount > 0).length;
 
@@ -23,6 +25,10 @@ function FarmersPage() {
         description="All registered farmers, contact info, locations, and linked farm and livestock records."
         exportFilename="iherd_farmers_directory"
         isLoading={isLoading}
+        error={error}
+        onRetry={() => {
+          void refetch();
+        }}
         rowHref={(r) => `/users/${r.uid}?tab=farmer`}
         customExportColumns={[
           { header: "Farmer Name", accessor: "name" },
@@ -57,7 +63,11 @@ function FarmersPage() {
           },
           {
             label: "Verification Rate",
-            value: isLoading ? "…" : (totalFarmers > 0 ? `${Math.round((activeFarmers / totalFarmers) * 100)}%` : "0%"),
+            value: isLoading
+              ? "…"
+              : totalFarmers > 0
+                ? `${Math.round((activeFarmers / totalFarmers) * 100)}%`
+                : "0%",
             change: "Verified accounts",
             up: true,
           },
@@ -78,7 +88,7 @@ function FarmersPage() {
                   <Link
                     to="/users/$userId"
                     params={{ userId: r.uid }}
-                    search={{ tab: "farmer" } as any}
+                    search={{ tab: "farmer" }}
                     className="font-bold text-xs text-foreground hover:text-primary transition-colors truncate block"
                   >
                     {r.name}
@@ -113,7 +123,9 @@ function FarmersPage() {
                   </div>
                   {parts.length > 1 && (
                     <div className="text-[11px] text-muted-foreground pl-4 truncate">
-                      {[r.district, r.state].filter((x) => x && x !== "—").join(", ") || r.state || "—"}
+                      {[r.district, r.state].filter((x) => x && x !== "—").join(", ") ||
+                        r.state ||
+                        "—"}
                     </div>
                   )}
                 </div>
@@ -138,7 +150,9 @@ function FarmersPage() {
             label: "Livestock Count",
             render: (r) => (
               <div className="flex items-center gap-1 text-xs font-semibold text-foreground">
-                <span className={r.cattleCount > 0 ? "text-primary font-bold" : "text-muted-foreground"}>
+                <span
+                  className={r.cattleCount > 0 ? "text-primary font-bold" : "text-muted-foreground"}
+                >
                   {r.cattleCount}
                 </span>
                 <span className="text-muted-foreground text-[11px] font-normal">Tracked</span>
@@ -149,20 +163,18 @@ function FarmersPage() {
             key: "joined",
             label: "Joined Date",
             render: (r) => (
-              <span className="text-xs text-muted-foreground whitespace-nowrap">
-                {r.joined}
-              </span>
+              <span className="text-xs text-muted-foreground whitespace-nowrap">{r.joined}</span>
             ),
           },
           {
             key: "actions",
             label: "Actions",
-            align: "right",
+            className: "text-right",
             render: (r) => (
               <Link
                 to="/users/$userId"
                 params={{ userId: r.uid }}
-                search={{ tab: "farmer" } as any}
+                search={{ tab: "farmer" }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-primary hover:text-primary-foreground hover:bg-primary rounded-lg transition-colors border border-primary/20"
               >
                 <span>View Profile</span>

@@ -8,7 +8,7 @@ export const Route = createFileRoute("/support")({
 });
 
 function SupportPage() {
-  const { data: issues = [], isLoading } = useFirebaseCollection<any>("issues");
+  const { data: issues = [], isLoading, error, refetch } = useFirebaseCollection<any>("issues");
 
   const open = issues.filter((i: any) => (i.status || "").toLowerCase() === "open").length;
   const pending = issues.filter((i: any) => (i.status || "").toLowerCase() === "pending").length;
@@ -20,6 +20,10 @@ function SupportPage() {
       description="Customer issues queue across farmers and sellers from Firestore."
       primaryAction=""
       isLoading={isLoading}
+      error={error}
+      onRetry={() => {
+        void refetch();
+      }}
       filters={["Open", "Pending", "Closed"]}
       statusKey="status"
       kpis={[

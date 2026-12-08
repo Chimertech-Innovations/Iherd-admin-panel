@@ -4,6 +4,7 @@ import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/admin/PageHeader";
+import { DataLoadError } from "@/components/admin/LoadingState";
 import {
   LineChart,
   Line,
@@ -286,6 +287,9 @@ function Reports() {
   const [backendOrders, setBackendOrders] = useState<any[]>([]);
   const [backendCattle, setBackendCattle] = useState<any[]>([]);
   const [backendProducts, setBackendProducts] = useState<any[]>([]);
+  const [backendLoading, setBackendLoading] = useState(true);
+  const [backendError, setBackendError] = useState<Error | null>(null);
+  const [backendRetry, setBackendRetry] = useState(0);
 
   // Client hooks
   const { data: allUsers = [], isLoading: usersLoading } = useAdminUsers();
@@ -296,53 +300,67 @@ function Reports() {
 
   // Fetch backend endpoints for maximum data accuracy
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
     const fetchBackendData = async () => {
+      setBackendLoading(true);
+      setBackendError(null);
       const endpoints = [
         getApiBaseUrlSync(),
         isLocalHostname() ? "http://localhost:5000" : null,
       ].filter(Boolean) as string[];
+      let lastError: unknown;
+
       for (const base of endpoints) {
         try {
-          const [fRes, sRes, vRes, oRes, cRes, pRes] = await Promise.allSettled([
-            fetch(`${base}/api/admin/farms`),
-            fetch(`${base}/api/admin/sellers`),
-            fetch(`${base}/api/admin/vets`),
-            fetch(`${base}/api/admin/product-orders`),
-            fetch(`${base}/api/admin/cattle`),
-            fetch(`${base}/api/admin/products`),
-          ]);
+          const requests = [
+            { path: "/api/admin/farms", key: "farms", setData: setBackendFarms },
+            { path: "/api/admin/sellers", key: "sellers", setData: setBackendSellers },
+            { path: "/api/admin/vets", key: "vets", setData: setBackendVets },
+            { path: "/api/admin/product-orders", key: "orders", setData: setBackendOrders },
+            { path: "/api/admin/cattle", key: "cattle", setData: setBackendCattle },
+            { path: "/api/admin/products", key: "products", setData: setBackendProducts },
+          ];
+          const responses = await Promise.allSettled(requests.map(async ({ path }) => {
+            const response = await fetch(`${base}${path}`, { signal: controller.signal });
+            if (!response.ok) throw new Error(`${path} returned ${response.status}.`);
+            return response.json();
+          }));
+          if (!active) return;
 
-          if (fRes.status === "fulfilled" && fRes.value.ok) {
-            const data = await fRes.value.json();
-            if (Array.isArray(data.farms)) setBackendFarms(data.farms);
+          let succeeded = 0;
+          let failed = 0;
+          responses.forEach((result, index) => {
+            if (result.status === "fulfilled" && Array.isArray(result.value?.[requests[index].key])) {
+              requests[index].setData(result.value[requests[index].key]);
+              succeeded += 1;
+            } else {
+              if (result.status === "rejected") lastError = result.reason;
+              failed += 1;
+            }
+          });
+          if (succeeded > 0) {
+            setBackendError(failed ? new Error(`${failed} supplementary analytics request(s) failed.`) : null);
+            setBackendLoading(false);
+            return;
           }
-          if (sRes.status === "fulfilled" && sRes.value.ok) {
-            const data = await sRes.value.json();
-            if (Array.isArray(data.sellers)) setBackendSellers(data.sellers);
-          }
-          if (vRes.status === "fulfilled" && vRes.value.ok) {
-            const data = await vRes.value.json();
-            if (Array.isArray(data.vets)) setBackendVets(data.vets);
-          }
-          if (oRes.status === "fulfilled" && oRes.value.ok) {
-            const data = await oRes.value.json();
-            if (Array.isArray(data.orders)) setBackendOrders(data.orders);
-          }
-          if (cRes.status === "fulfilled" && cRes.value.ok) {
-            const data = await cRes.value.json();
-            if (Array.isArray(data.cattle)) setBackendCattle(data.cattle);
-          }
-          if (pRes.status === "fulfilled" && pRes.value.ok) {
-            const data = await pRes.value.json();
-            if (Array.isArray(data.products)) setBackendProducts(data.products);
-          }
-          break;
-        } catch {}
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          lastError = error;
+        }
       }
+
+      if (!active) return;
+      setBackendError(lastError instanceof Error ? lastError : new Error("Unable to load supplementary analytics."));
+      setBackendLoading(false);
     };
 
-    fetchBackendData();
-  }, []);
+    void fetchBackendData();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [backendRetry]);
 
   // Merge client and backend datasets so no document is missed
   const mergedFarms = useMemo(() => {
@@ -815,6 +833,14 @@ function Reports() {
           </Button>
         }
       />
+      {backendLoading && (
+        <p role="status" className="text-sm text-muted-foreground">Loading supplementary analytics…</p>
+      )}
+      {backendError && (
+        <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4">
+          <DataLoadError error={backendError} onRetry={() => setBackendRetry((retry) => retry + 1)} />
+        </div>
+      )}
 
       {/* Period Filter Bar */}
       <Card className="p-4 rounded-2xl border shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 bg-muted/20">

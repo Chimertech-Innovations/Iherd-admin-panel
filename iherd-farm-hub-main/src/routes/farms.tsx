@@ -117,6 +117,7 @@ function FarmsPage() {
   const [sortOrder, setSortOrder] = useState<"newest" | "oldest">("newest");
   const [backendFarms, setBackendFarms] = useState<any[]>([]);
   const [backendLoading, setBackendLoading] = useState(true);
+  const [backendError, setBackendError] = useState<Error | null>(null);
 
   const [selectedFarmDetail, setSelectedFarmDetail] = useState<any | null>(null);
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<{ url: string; title: string } | null>(null);
@@ -124,35 +125,44 @@ function FarmsPage() {
   // Client Firebase collections
   const { data: groupFarms = [], isLoading: gfLoading } = useFirebaseCollectionGroup<any>("farms");
   const { data: directFarmers = [] } = useFirebaseCollection<any>("farmers");
-  const { data: topFarms = [] } = useFirebaseCollection<any>("farms");
+  const { data: topFarms = [], isLoading: tfLoading } = useFirebaseCollection<any>("farms");
   const { data: usersList = [] } = useFirebaseCollection<any>("users");
 
   // Fetch backend data with multi-endpoint fallback
   const fetchData = async () => {
     try {
       setBackendLoading(true);
+      setBackendError(null);
       const apiBase = getApiBaseUrlSync();
       const endpoints = [
         `${apiBase}/api/admin/farms`,
         isLocalHostname() ? "http://localhost:5000/api/admin/farms" : null,
         "/api/admin/farms",
       ].filter(Boolean) as string[];
-
-
+      let loaded = false;
+      let lastError: unknown;
       for (const ep of endpoints) {
         try {
           const res = await fetch(ep);
           if (res.ok) {
             const json = await res.json();
-            if (Array.isArray(json.farms) && json.farms.length > 0) {
+            if (Array.isArray(json.farms)) {
               setBackendFarms(json.farms);
+              loaded = true;
               break;
             }
+            lastError = new Error("The farms API returned an invalid response.");
+          } else {
+            lastError = new Error(`The farms API returned ${res.status}.`);
           }
-        } catch {}
+        } catch (error) {
+          lastError = error;
+        }
       }
+      if (!loaded) throw lastError instanceof Error ? lastError : new Error("Unable to load farms from the backend.");
     } catch (e) {
       console.warn("Could not fetch backend farms API:", e);
+      setBackendError(e instanceof Error ? e : new Error("Unable to load farms from the backend."));
     } finally {
       setBackendLoading(false);
     }
@@ -303,7 +313,8 @@ function FarmsPage() {
   const equippedFacilitiesCount = allFarms.filter((f) => Array.isArray(f.farmEquipmentList) && f.farmEquipmentList.length > 0).length;
   const uniqueOwnersCount = new Set(allFarms.map((f) => f.ownerUid).filter(Boolean)).size;
 
-  const isLoading = (gfLoading || backendLoading) && allFarms.length === 0;
+  const countSourcesLoading = gfLoading || tfLoading || backendLoading;
+  const isLoading = countSourcesLoading && allFarms.length === 0;
 
   return (
     <div className="space-y-6">
@@ -357,6 +368,8 @@ function FarmsPage() {
         description="Comprehensive directory of registered dairy farms, equipment setups, facility locations, and farmer owner contacts."
         exportFilename="iherd_registered_farms"
         isLoading={isLoading}
+        error={backendError}
+        onRetry={() => { void fetchData(); }}
         customExportColumns={[
           { header: "Farm Name", accessor: (r) => r.name },
           { header: "Farm ID", accessor: (r) => r.farmId || r.id },
@@ -384,25 +397,25 @@ function FarmsPage() {
         stats={[
           {
             label: "Total Registered Farms",
-            value: isLoading ? "…" : String(totalFarmsCount),
+            value: countSourcesLoading ? "…" : String(totalFarmsCount),
             change: `${activeFarmsCount} active locations`,
             up: true,
           },
           {
             label: "Registered Farmers",
-            value: isLoading ? "…" : String(uniqueOwnersCount),
+            value: countSourcesLoading ? "…" : String(uniqueOwnersCount),
             change: "Farm owners registered",
             up: true,
           },
           {
             label: "Equipped Facilities",
-            value: isLoading ? "…" : String(equippedFacilitiesCount),
+            value: countSourcesLoading ? "…" : String(equippedFacilitiesCount),
             change: "With modern tools",
             up: true,
           },
           {
             label: "Operational Farms",
-            value: isLoading ? "…" : String(activeFarmsCount),
+            value: countSourcesLoading ? "…" : String(activeFarmsCount),
             change: "Registered facilities",
             up: true,
           },

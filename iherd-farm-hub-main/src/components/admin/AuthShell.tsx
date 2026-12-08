@@ -1,6 +1,6 @@
 import { ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
-import iherdLogo from "@/assets/iherd-logo.png.asset.json";
+import iherdLogo from "@/assets/iherd-logo.webp";
 
 export const POPPINS = {
   fontFamily: "'Poppins', system-ui, sans-serif",
@@ -48,7 +48,7 @@ export function AuthShell({
         <aside className="flex flex-col justify-center">
           <div className="flex flex-col items-center text-center">
             <img
-              src="https://play-lh.googleusercontent.com/cfoVS1sVUQ7GcwUxpvEhDNghb5ax2l0_Z7TwA4ktRmMj2KytuT8Cd50ELbIwjl4UO5P9hAjmKHu535SOF-4Pufw=w480-h960-rw"
+              src={iherdLogo}
               alt="iHerd logo"
               width={160}
               height={160}

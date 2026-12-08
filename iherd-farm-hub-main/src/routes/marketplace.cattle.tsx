@@ -17,7 +17,6 @@ import {
   Eye,
   Info,
   Maximize2,
-  RefreshCw,
   User,
   MapPin,
   Phone,
@@ -177,6 +176,7 @@ function formatDisplayPrice(price: number, negotiable: boolean, rawDoc?: any): s
 function CattleMarketplacePage() {
   const [backendCattle, setBackendCattle] = useState<any[]>([]);
   const [backendLoading, setBackendLoading] = useState(true);
+  const [backendError, setBackendError] = useState<Error | null>(null);
   const [selectedCattleDetail, setSelectedCattleDetail] = useState<any | null>(null);
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<{ url: string; title: string } | null>(null);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -239,7 +239,7 @@ function CattleMarketplacePage() {
   }, [selectedCattleDetail]);
 
   // Client Firebase `/cattle-marketplace` collection (live real-time sync)
-  const { data: cmList = [], isLoading: cmLoading, refetch: refetchFirebase } = useFirebaseCollection<any>("cattle-marketplace");
+  const { data: cmList = [], isLoading: cmLoading } = useFirebaseCollection<any>("cattle-marketplace");
 
   const API_BASE = getApiBaseUrlSync();
 
@@ -247,17 +247,19 @@ function CattleMarketplacePage() {
   const fetchBackendListings = async () => {
     try {
       setBackendLoading(true);
-      const res = await fetch(`${API_BASE}/api/admin/cattle-marketplace`).catch(() =>
-        fetch(`${API_BASE}/api/admin/cattle`)
-      );
-      if (res && res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.cattle)) {
-          setBackendCattle(json.cattle);
-        }
-      }
+      setBackendError(null);
+      const primaryResponse = await fetch(`${API_BASE}/api/admin/cattle-marketplace`).catch(() => null);
+      const res =
+        primaryResponse?.ok
+          ? primaryResponse
+          : await fetch("/api/admin/cattle-marketplace");
+      if (!res.ok) throw new Error(`Marketplace listings API returned ${res.status}.`);
+      const json = await res.json();
+      if (!Array.isArray(json.cattle)) throw new Error("Marketplace listings API returned an invalid response.");
+      setBackendCattle(json.cattle);
     } catch (e) {
       console.warn("Could not fetch backend cattle listings:", e);
+      setBackendError(e instanceof Error ? e : new Error("Unable to load marketplace listings."));
     } finally {
       setBackendLoading(false);
     }
@@ -266,12 +268,6 @@ function CattleMarketplacePage() {
   useEffect(() => {
     fetchBackendListings();
   }, []);
-
-  const handleRefresh = () => {
-    refetchFirebase();
-    fetchBackendListings();
-    toast.success("Refreshed cattle marketplace records!");
-  };
 
   // Merge Firestore `/cattle-marketplace` documents with enriched backend data
   const allCattle = useMemo(() => {
@@ -499,7 +495,7 @@ function CattleMarketplacePage() {
           images: (existing.images && existing.images.length > 0) ? existing.images : (cleanBc.images || []),
           raw: existing.raw || bc.raw || bc,
         });
-      } else {
+      } else if (cmList.length === 0) {
         cattleMap.set(docId, {
           ...cleanBc,
           id: docId,
@@ -531,6 +527,8 @@ function CattleMarketplacePage() {
         title="Live Cattle Marketplace"
         description="Real-time livestock listings fetched directly from Firestore /cattle-marketplace, featuring multi-angle camera proofs, RFID verification, milk yields, and seller contacts."
         isLoading={isLoading}
+        error={backendError}
+        onRetry={() => { void fetchBackendListings(); }}
         hideStatusFilter={true}
         hideStateFilter={true}
         searchKeys={[

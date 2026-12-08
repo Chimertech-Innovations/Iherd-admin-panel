@@ -6,9 +6,11 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/admin/PageHeader";
+import { DataLoadError } from "@/components/admin/LoadingState";
 import {
   Plus,
   Image as ImageIcon,
@@ -161,7 +163,7 @@ const COMMON_SCREEN_SUGGESTIONS = [
 const TARGET_PROFILES = [
   { id: "farmer", label: "Farmer", color: "bg-emerald-500/10 text-emerald-600 border-emerald-500/30" },
   { id: "vet", label: "Veterinarian", color: "bg-blue-500/10 text-blue-600 border-blue-500/30" },
-  { id: "seller", label: "Seller / Vendor", color: "bg-amber-500/10 text-amber-600 border-amber-500/30" },
+  { id: "seller", label: "Seller", color: "bg-amber-500/10 text-amber-600 border-amber-500/30" },
   { id: "buyer", label: "Buyer", color: "bg-purple-500/10 text-purple-600 border-purple-500/30" },
 ];
 
@@ -192,7 +194,7 @@ function BannersPage() {
   const [actionValue, setActionValue] = useState("cattleMarketplace");
   const [priority, setPriority] = useState<number>(1);
   const [isActive, setIsActive] = useState(true);
-  const [selectedProfiles, setSelectedProfiles] = useState<string[]>(["farmer", "vet", "seller"]);
+  const [selectedProfiles, setSelectedProfiles] = useState<string[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [imageTab, setImageTab] = useState<"upload" | "url">("upload");
@@ -233,14 +235,16 @@ function BannersPage() {
   }, [marketplaceProducts, productSearch]);
 
   // 1. Fetch Live Banners from Firestore and Backend
-  const { data: bannerData, isLoading, refetch } = useQuery({
+  const { data: bannerData, isLoading, error: bannersError, refetch } = useQuery({
     queryKey: ["app_banners"],
     queryFn: async () => {
+      let firestoreData: { all: BannerItem[]; ads_banners: BannerItem[]; offer_banners: BannerItem[] } | null = null;
+      let loadError: unknown;
       // 1. Try Direct Client Firestore SDK First
       try {
         const [adsSnap, offerSnap] = await Promise.all([
-          getDocs(collection(db, "banners", "ads_banners", "items")).catch(() => ({ docs: [] } as any)),
-          getDocs(collection(db, "banners", "offer_banners", "items")).catch(() => ({ docs: [] } as any)),
+          getDocs(collection(db, "banners", "ads_banners", "items")),
+          getDocs(collection(db, "banners", "offer_banners", "items")),
         ]);
 
         const ads: BannerItem[] = adsSnap.docs.map((d: any) => {
@@ -280,14 +284,10 @@ function BannersPage() {
         ads.sort((a, b) => (a.priority || 999) - (b.priority || 999));
         offers.sort((a, b) => (a.priority || 999) - (b.priority || 999));
 
-        if (ads.length > 0 || offers.length > 0) {
-          return {
-            all: [...ads, ...offers],
-            ads_banners: ads,
-            offer_banners: offers,
-          };
-        }
+        firestoreData = { all: [...ads, ...offers], ads_banners: ads, offer_banners: offers };
+        if (ads.length > 0 || offers.length > 0) return firestoreData;
       } catch (err) {
+        loadError = err;
         console.warn("Client Firestore SDK banners error, attempting backend fallback:", err);
       }
 
@@ -322,10 +322,12 @@ function BannersPage() {
           }
         }
       } catch (err) {
+        loadError = err;
         console.error("Backend banners API error:", err);
       }
 
-      return { all: [], ads_banners: [], offer_banners: [] };
+      if (firestoreData) return firestoreData;
+      throw new Error(`Could not load banners.${loadError instanceof Error ? ` ${loadError.message}` : ""}`);
     },
     staleTime: 10_000,
   });
@@ -544,7 +546,14 @@ function BannersPage() {
   // Open Create Modal
   const handleOpenAdd = (type: BannerType = "ads_banners") => {
     const list = type === "ads_banners" ? adsBanners : offerBanners;
-    const nextIndex = list.length + 1;
+    const usedIds = new Set(list.map((banner) => banner.id));
+    let nextIndex = 1;
+    while (usedIds.has(`banner${nextIndex}`)) {
+      nextIndex += 1;
+    }
+    const nextPriority =
+      list.reduce((highest, banner) => Math.max(highest, Number(banner.priority) || 0), 0) + 1;
+
     setEditingBanner(null);
     setFormBannerType(type);
     setDocId(`banner${nextIndex}`);
@@ -563,7 +572,7 @@ function BannersPage() {
       setActionType("screen");
       setActionValue("cattleMarketplace");
     }
-    setPriority(nextIndex);
+    setPriority(nextPriority);
     setIsActive(true);
     setSelectedProfiles(["farmer", "vet", "seller"]);
     setIsModalOpen(true);
@@ -596,10 +605,13 @@ function BannersPage() {
     setActionValue(banner.actionValue || "");
     setPriority(Number(banner.priority) || 1);
     setIsActive(banner.isActive !== undefined ? Boolean(banner.isActive) : true);
+    const profiles = Array.isArray(banner.profiles) && banner.profiles.length > 0
+      ? banner.profiles
+      : ["farmer", "vet", "seller"];
     setSelectedProfiles(
-      Array.isArray(banner.profiles) && banner.profiles.length > 0
-        ? banner.profiles
-        : ["farmer", "vet", "seller"]
+      banner.bannerType === "offer_banners"
+        ? profiles.filter((profile) => profile !== "buyer")
+        : profiles
     );
 
     // Initialize category / subcategory if editing a category action
@@ -657,20 +669,34 @@ function BannersPage() {
 
     const cleanDocId = docId.trim();
     const isOffer = formBannerType === "offer_banners";
+    const selectedTargetProfiles = isOffer
+      ? selectedProfiles.filter((profile) => profile !== "buyer")
+      : selectedProfiles;
 
-    // Offer Banners have exact schema: actionType, actionValue, imageUrl, isActive, priority
-    // Ads Banners also include: profiles
+    if (selectedTargetProfiles.length === 0) {
+      toast.error("Select at least one target role for this banner.");
+      return;
+    }
+
+    const priorityInUse = allBanners.some(
+      (banner) =>
+        banner.bannerType === formBannerType &&
+        banner.id !== editingBanner?.id &&
+        Number(banner.priority) === Number(priority)
+    );
+    if (priorityInUse) {
+      toast.error(`Priority ${priority} is already assigned to another ${isOffer ? "offer" : "ads"} banner.`);
+      return;
+    }
+
     const docData: any = {
       actionType: actionType.trim(),
       actionValue: actionValue.trim() || (isOffer ? "VDD1-101-C01-500M" : "cattleMarketplace"),
       imageUrl: finalImageUrl || imagePreview,
       isActive: isOffer ? true : isActive,
       priority: Number(priority) || 1,
+      profiles: selectedTargetProfiles,
     };
-
-    if (!isOffer) {
-      docData.profiles = selectedProfiles;
-    }
 
     const payload = {
       id: cleanDocId,
@@ -687,6 +713,11 @@ function BannersPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
+        if (res.status === 409) {
+          const error = await res.json();
+          toast.error(error.error || `Priority ${priority} is already assigned to another banner.`);
+          return;
+        }
         if (res.ok) {
           toast.success(
             editingBanner
@@ -703,6 +734,17 @@ function BannersPage() {
       }
 
       // 2. Direct Firestore SDK Write
+      const existingBanners = await getDocs(collection(db, "banners", formBannerType, "items"));
+      const conflictingBanner = existingBanners.docs.find(
+        (bannerDoc) =>
+          bannerDoc.id !== cleanDocId &&
+          Number(bannerDoc.data().priority || 1) === Number(docData.priority)
+      );
+      if (conflictingBanner) {
+        toast.error(`Priority ${docData.priority} is already assigned to another ${isOffer ? "offer" : "ads"} banner.`);
+        return;
+      }
+
       const docRef = doc(db, "banners", formBannerType, "items", cleanDocId);
       await setDoc(docRef, docData, { merge: true });
 
@@ -805,7 +847,9 @@ function BannersPage() {
         await fetch(`${API_BASE}/api/admin/banners/${deleteTarget.bannerType}/${deleteTarget.id}`, {
           method: "DELETE",
         });
-      } catch {}
+      } catch (error) {
+        console.warn("Backend banner deletion failed; trying Firestore:", error);
+      }
 
       // Client Firestore SDK
       const bannerRef = doc(db, "banners", deleteTarget.bannerType, "items", deleteTarget.id);
@@ -954,7 +998,7 @@ function BannersPage() {
           >
             <Smartphone className="h-4 w-4 text-blue-500" />
             <span>Ads Banners</span>
-            <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-primary-foreground/20 text-primary-foreground">
+            <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-transparent text-black">
               {adsBanners.length}
             </span>
           </Button>
@@ -969,7 +1013,7 @@ function BannersPage() {
           >
             <Sparkles className="h-4 w-4 text-amber-500" />
             <span>Offer Banners</span>
-            <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-primary-foreground/20 text-primary-foreground">
+            <span className="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-transparent text-black">
               {offerBanners.length}
             </span>
           </Button>
@@ -1033,16 +1077,6 @@ function BannersPage() {
             </SelectContent>
           </Select>
 
-          {/* Refresh Button */}
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => refetch()}
-            className="h-9 w-9 p-0 rounded-xl"
-            title="Refresh Banners from Firebase"
-          >
-            <RefreshCw className="h-4 w-4 text-muted-foreground" />
-          </Button>
         </div>
       </div>
 
@@ -1082,7 +1116,18 @@ function BannersPage() {
         <div className="p-12 text-center text-muted-foreground text-sm flex items-center justify-center gap-2">
           <RefreshCw className="h-4 w-4 animate-spin text-primary" /> Loading live banners from Firestore...
         </div>
-      ) : currentList.length === 0 ? (
+      ) : bannersError && !bannerData ? (
+        <Card className="rounded-3xl border border-destructive/30 bg-destructive/5 p-12 text-center">
+          <DataLoadError error={bannersError} onRetry={() => { void refetch(); }} />
+        </Card>
+      ) : (
+      <>
+      {bannersError && (
+        <Card className="mb-4 rounded-xl border border-destructive/30 bg-destructive/5 p-4">
+          <DataLoadError error={bannersError} onRetry={() => { void refetch(); }} />
+        </Card>
+      )}
+      {currentList.length === 0 ? (
         <Card className="rounded-3xl border border-dashed p-12 text-center bg-card/40">
           <div className="mx-auto h-12 w-12 rounded-2xl bg-muted flex items-center justify-center text-muted-foreground mb-3">
             <ImageIcon className="h-6 w-6" />
@@ -1380,6 +1425,8 @@ function BannersPage() {
           </Table>
         </Card>
       )}
+      </>
+      )}
 
       {/* FULL BANNER DETAIL MODAL */}
       <Dialog open={!!viewingDetailBanner} onOpenChange={(open) => !open && setViewingDetailBanner(null)}>
@@ -1591,13 +1638,17 @@ function BannersPage() {
                   onValueChange={(val: BannerType) => {
                     setFormBannerType(val);
                     if (val === "offer_banners") {
+                      setSelectedProfiles(["farmer", "vet", "seller"]);
                       setActionType("product");
                       if (!actionValue || actionValue === "cattleMarketplace") {
                         setActionValue(marketplaceProducts[0]?.sku || marketplaceProducts[0]?.id || "VDD1-101-C01-500M");
                       }
-                    } else if (actionType === "product") {
-                      setActionType("screen");
-                      setActionValue("cattleMarketplace");
+                    } else {
+                      setSelectedProfiles(["farmer", "vet", "seller"]);
+                      if (actionType === "product") {
+                        setActionType("screen");
+                        setActionValue("cattleMarketplace");
+                      }
                     }
                   }}
                   disabled={!!editingBanner}
@@ -1643,6 +1694,66 @@ function BannersPage() {
                 <div className="text-[11px] text-muted-foreground">
                   Unique identifier in Firestore database collection
                 </div>
+              </div>
+            </div>
+
+            {/* Target Audience Roles */}
+            <div className="bg-muted/20 p-4 rounded-2xl border border-border/60 space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
+                  <Users className="h-4 w-4 text-primary" />
+                  <span>{formBannerType === "offer_banners" ? "Show Offer Banner To" : "Target Audience Roles"}</span>
+                </Label>
+                <span className="text-[11px] text-muted-foreground">
+                  {selectedProfiles.length} roles selected
+                </span>
+              </div>
+              {formBannerType === "offer_banners" && (
+                <p className="text-[11px] text-muted-foreground">
+                  Select the farmer, veterinarian, and/or seller roles that should see this offer.
+                </p>
+              )}
+              <div
+                className={`grid grid-cols-2 ${
+                  formBannerType === "offer_banners" ? "sm:grid-cols-3" : "sm:grid-cols-4"
+                } gap-2 pt-1`}
+              >
+                {(formBannerType === "offer_banners"
+                  ? TARGET_PROFILES.filter((profile) => profile.id !== "buyer")
+                  : TARGET_PROFILES
+                ).map((tp) => {
+                  const isChecked = selectedProfiles.includes(tp.id);
+                  return (
+                    <div
+                      key={tp.id}
+                      className={`p-2.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-2 transition-all ${
+                        isChecked
+                          ? `${tp.color} border-current shadow-xs`
+                          : "bg-background text-muted-foreground border-border hover:bg-muted/60"
+                      }`}
+                    >
+                      <Label
+                        htmlFor={`banner-profile-${tp.id}`}
+                        className="truncate cursor-pointer"
+                      >
+                        {tp.label}
+                      </Label>
+                      <Checkbox
+                        id={`banner-profile-${tp.id}`}
+                        checked={isChecked}
+                        onCheckedChange={(checked) =>
+                          setSelectedProfiles((profiles) =>
+                            checked
+                              ? profiles.includes(tp.id)
+                                ? profiles
+                                : [...profiles, tp.id]
+                              : profiles.filter((profile) => profile !== tp.id)
+                          )
+                        }
+                      />
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -2255,52 +2366,6 @@ function BannersPage() {
               )}
             </div>
 
-            {/* 5. Target Audience Profiles (Ads Banners only) */}
-            {formBannerType === "ads_banners" ? (
-              <div className="bg-muted/20 p-4 rounded-2xl border border-border/60 space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                    <Users className="h-4 w-4 text-primary" />
-                    <span>Target Audience Profiles</span>
-                  </Label>
-                  <span className="text-[11px] text-muted-foreground">
-                    {selectedProfiles.length === TARGET_PROFILES.length
-                      ? "All Users"
-                      : `${selectedProfiles.length} roles selected`}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                  {TARGET_PROFILES.map((tp) => {
-                    const isChecked = selectedProfiles.includes(tp.id);
-                    return (
-                      <div
-                        key={tp.id}
-                        onClick={() => {
-                          if (isChecked) {
-                            setSelectedProfiles(selectedProfiles.filter((p) => p !== tp.id));
-                          } else {
-                            setSelectedProfiles([...selectedProfiles, tp.id]);
-                          }
-                        }}
-                        className={`p-2.5 rounded-2xl border text-xs font-semibold flex items-center justify-between cursor-pointer transition-all ${
-                          isChecked
-                            ? `${tp.color} border-current shadow-xs`
-                            : "bg-background text-muted-foreground border-border hover:bg-muted/60"
-                        }`}
-                      >
-                        <span className="truncate">{tp.label}</span>
-                        {isChecked ? (
-                          <Check className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <Plus className="h-3.5 w-3.5 opacity-40 shrink-0" />
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ) : null}
-
             {/* Path Hint */}
             <div className="px-3 py-2 rounded-xl bg-muted/40 border border-border/50 text-[11px] text-muted-foreground font-mono flex items-center justify-between">
               <span>Target Firestore Path:</span>
@@ -2321,7 +2386,12 @@ function BannersPage() {
               </Button>
               <Button
                 type="submit"
-                disabled={uploadingImage || submitting}
+                disabled={
+                  uploadingImage ||
+                  submitting ||
+                  (formBannerType === "offer_banners" &&
+                    !selectedProfiles.some((profile) => profile !== "buyer"))
+                }
                 className="w-full sm:w-auto rounded-xl text-xs h-10 px-6 gap-1.5 font-bold"
               >
                 {submitting || uploadingImage ? (

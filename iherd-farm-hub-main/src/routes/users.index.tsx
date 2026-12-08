@@ -41,6 +41,8 @@ function UsersPage() {
     sellerCount,
     vetCount,
     isLoading: dirLoading,
+    error: directoryError,
+    refetch: refetchDirectory,
   } = useVerifiedDirectory();
 
   // Merge Auth users and Firestore user documents with instant O(1) matching
@@ -436,6 +438,8 @@ function UsersPage() {
         title="User Accounts Directory"
         description="All registered Firebase Authentication users, verified farmer roles, store profiles, and contact details."
         isLoading={isLoading}
+        error={directoryError}
+        onRetry={() => { void refetchDirectory(); }}
         isFetchingBalance={isFetchingBalance}
         filters={["Farmer", "Seller", "Veterinarian", "User"]}
         statusKey="role"

@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { getApiBaseUrlSync, isLocalHostname } from "@/lib/apiClient";
 import { collection, getDocs, limit as fsLimit, query as fsQuery } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 
 const LOCAL_STORAGE_KEY = "iherd_cached_admin_users";
+const LOCAL_STORAGE_UPDATED_AT_KEY = "iherd_cached_admin_users_updated_at";
 
 function getEndpoints(): string[] {
   const primary = getApiBaseUrlSync();
@@ -12,12 +13,13 @@ function getEndpoints(): string[] {
 
   if (primary) endpoints.push(primary);
 
-  if (isLocalHostname()) {
+  const isLocal = isLocalHostname();
+  if (isLocal) {
     if (!endpoints.includes("http://localhost:5000")) endpoints.push("http://localhost:5000");
     if (!endpoints.includes("http://127.0.0.1:5000")) endpoints.push("http://127.0.0.1:5000");
   }
 
-  if (!endpoints.includes("https://iherdadminpanel.onrender.com")) {
+  if (!isLocal && !endpoints.includes("https://iherdadminpanel.onrender.com")) {
     endpoints.push("https://iherdadminpanel.onrender.com");
   }
 
@@ -37,8 +39,19 @@ function getLocalCachedUsers(): any[] {
         }
       }
     }
-  } catch {}
+  } catch (error) {
+    console.warn("Could not read cached admin users:", error);
+  }
   return [];
+}
+
+function getLocalCacheUpdatedAt(): number {
+  try {
+    const timestamp = Number(localStorage.getItem(LOCAL_STORAGE_UPDATED_AT_KEY));
+    return Number.isFinite(timestamp) ? timestamp : 0;
+  } catch {
+    return 0;
+  }
 }
 
 function saveTopCachedUsers(users: any[]) {
@@ -62,16 +75,10 @@ function saveTopCachedUsers(users: any[]) {
         createdAt: u.createdAt || null,
       }));
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(light));
+      localStorage.setItem(LOCAL_STORAGE_UPDATED_AT_KEY, String(Date.now()));
     }
-  } catch {}
-}
-
-async function pingBackend() {
-  for (const base of getEndpoints()) {
-    try {
-      // Non-blocking ping allowing Render free-tier cold-start to wake up
-      fetch(`${base}/ping`, { method: "GET" }).catch(() => {});
-    } catch {}
+  } catch (error) {
+    console.warn("Could not cache admin users:", error);
   }
 }
 
@@ -181,12 +188,7 @@ async function fetchProgressiveUsers(
     console.warn("Direct Firestore fallback note:", fsErr);
   }
 
-  // Final fallback from localStorage
-  const fallback = getLocalCachedUsers();
-  if (onProgress) {
-    onProgress(fallback, fallback.length, true);
-  }
-  return fallback;
+  throw new Error("Could not load admin users from the backend or Firestore.");
 }
 
 /**
@@ -196,17 +198,8 @@ async function fetchProgressiveUsers(
  */
 export function useAdminUsers() {
   const queryClient = useQueryClient();
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [isFetchingBalance, setIsFetchingBalance] = useState(false);
   const [totalCount, setTotalCount] = useState<number | null>(null);
-
-  useEffect(() => {
-    pingBackend();
-    intervalRef.current = setInterval(pingBackend, KEEP_ALIVE_INTERVAL_MS);
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, []);
 
   const query = useQuery<any[]>({
     queryKey: ["adminUsers"],
@@ -216,15 +209,17 @@ export function useAdminUsers() {
         setIsFetchingBalance(!isComplete);
         queryClient.setQueryData(["adminUsers"], currentUsers);
       }),
-    placeholderData: (previousData) =>
-      previousData && previousData.length > 0 ? previousData : getLocalCachedUsers(),
-    staleTime: 600_000,
+    initialData: () => {
+      const cachedUsers = getLocalCachedUsers();
+      return cachedUsers.length > 0 ? cachedUsers : undefined;
+    },
+    initialDataUpdatedAt: getLocalCacheUpdatedAt,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     refetchOnMount: true,
     refetchOnReconnect: true,
-    retry: 3,
-    retryDelay: (attempt) => Math.min(attempt * 2500, 7500),
+    retry: 1,
   });
 
   return {

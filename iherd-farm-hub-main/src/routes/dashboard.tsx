@@ -22,7 +22,6 @@ import {
   Filter,
   FileSpreadsheet,
   CheckCircle2,
-  RefreshCw,
   UserPlus,
   Mail,
   Send,
@@ -106,6 +105,7 @@ import { useAdminUsers } from "../hooks/useAdminUsers";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery } from "@tanstack/react-query";
 import {
+  useAdminProducts,
   useFirebaseCollection,
   useFirebaseCollectionGroup,
   useCoupons,
@@ -394,15 +394,39 @@ function Dashboard() {
   const { data: firestoreUsers = [], isLoading: fsLoading } = useFirebaseCollection<any>("users");
   const { data: directFarmers = [] } = useFirebaseCollection<any>("farmers");
   const { data: directSellers = [] } = useFirebaseCollection<any>("sellers");
-  const { data: cattle = [] } = useFirebaseCollection("cattle-marketplace");
-  const { data: cattleDetails = [] } = useFirebaseCollection("cattle_details");
-  const { data: cattleOrders = [] } = useFirebaseCollection("CattleOrders");
-  const { data: products = [] } = useFirebaseCollection("product_marketplace/main/products");
-  const { data: productOrders = [] } = useFirebaseCollection("ProductOrders");
-  const { data: groupFarms = [] } = useFirebaseCollectionGroup<any>("farms");
-  const { data: topFarms = [] } = useFirebaseCollection<any>("farms");
+  const { data: cattle = [], isLoading: marketplaceCattleLoading } = useFirebaseCollection("cattle-marketplace");
+  const {
+    data: backendMarketplaceCattle = [],
+    isLoading: backendMarketplaceCattleLoading,
+    isError: backendMarketplaceCattleError,
+  } = useQuery({
+    queryKey: ["dashboardCattleMarketplaceCount"],
+    queryFn: async () => {
+      const response = await fetchApiJson<{ cattle?: any[] }>("/api/admin/cattle-marketplace");
+      return Array.isArray(response?.cattle) ? response.cattle : [];
+    },
+    staleTime: 30_000,
+    enabled: !marketplaceCattleLoading && cattle.length === 0,
+  });
+  const marketplaceCattleCount = cattle.length > 0 ? cattle.length : backendMarketplaceCattle.length;
+  const marketplaceCattleCountLoading =
+    marketplaceCattleLoading ||
+    (cattle.length === 0 && backendMarketplaceCattleLoading);
+  const marketplaceCattleCountError = cattle.length === 0 && backendMarketplaceCattleError;
+  const marketplaceCattleCountDisplay = marketplaceCattleCountError
+    ? "Unavailable"
+    : marketplaceCattleCountLoading
+      ? "…"
+      : marketplaceCattleCount.toLocaleString();
+  const { data: groupCattles = [], isLoading: groupCattlesLoading } = useFirebaseCollectionGroup<any>("cattles");
+  const { data: groupCattle = [], isLoading: groupCattleLoading } = useFirebaseCollectionGroup<any>("cattle");
+  const { data: cattleOrders = [], isLoading: cattleOrdersLoading } = useFirebaseCollection("CattleOrders");
+  const { data: products = [], isLoading: productsLoading } = useAdminProducts();
+  const { data: productOrders = [], isLoading: productOrdersLoading } = useFirebaseCollection("ProductOrders");
+  const { data: groupFarms = [], isLoading: groupFarmsLoading } = useFirebaseCollectionGroup<any>("farms");
+  const { data: topFarms = [], isLoading: topFarmsLoading } = useFirebaseCollection<any>("farms");
   const { data: roleDocs = [], isLoading: rolesLoading } = useFirebaseCollectionGroup<any>("roles");
-  const { data: coupons = [] } = useCoupons();
+  const { data: coupons = [], isLoading: couponsLoading } = useCoupons();
   const { data: tokenAdvData } = useTokenAdvance();
   const { data: bestSellers = [] } = useBestSellers();
 
@@ -414,56 +438,28 @@ function Dashboard() {
     isLoading: dirLoading,
   } = useVerifiedDirectory();
 
-  // Enriched cattle from API (which searches /api/admin/cattle fallback)
-  const { data: apiCattle = [] } = useQuery({
-    queryKey: ["dashboardCattle"],
-    queryFn: async () => {
-      try {
-        const data = await fetchApiJson<any>("/api/admin/cattle");
-        return data.cattle || [];
-      } catch {
-        return [];
-      }
-    },
-    staleTime: 60_000,
-    retry: 3,
-    retryDelay: (attempt) => Math.min(attempt * 2000, 6000),
-  });
-
-  const isInitialLoading =
-    (dirLoading || rolesLoading || usersLoading) &&
-    allFarmers.length === 0;
+  const isInitialLoading = dirLoading || fsLoading || rolesLoading || usersLoading;
 
   // Enriched product orders from API
-  const { data: apiProductOrders = [] } = useQuery({
+  const { data: apiProductOrders = [], isLoading: apiProductOrdersLoading } = useQuery({
     queryKey: ["dashboardProductOrders"],
     queryFn: async () => {
-      try {
-        const data = await fetchApiJson<any>("/api/admin/product-orders");
-        return data.orders || [];
-      } catch {
-        return [];
-      }
+      const data = await fetchApiJson<any>("/api/admin/product-orders");
+      if (!Array.isArray(data.orders)) throw new Error("Product orders API returned an invalid response.");
+      return data.orders;
     },
-    staleTime: 60_000,
-    retry: 3,
-    retryDelay: (attempt) => Math.min(attempt * 2000, 6000),
+    staleTime: 30_000,
   });
 
   // Enriched registered farms from API (which searches /users/{uid}/roles/farmer/farms subcollections)
-  const { data: apiFarms = [] } = useQuery({
+  const { data: apiFarms = [], isLoading: apiFarmsLoading } = useQuery({
     queryKey: ["dashboardFarms"],
     queryFn: async () => {
-      try {
-        const data = await fetchApiJson<any>("/api/admin/farms");
-        return data.farms || [];
-      } catch {
-        return [];
-      }
+      const data = await fetchApiJson<any>("/api/admin/farms");
+      if (!Array.isArray(data.farms)) throw new Error("Farms API returned an invalid response.");
+      return data.farms;
     },
-    staleTime: 60_000,
-    retry: 3,
-    retryDelay: (attempt) => Math.min(attempt * 2000, 6000),
+    staleTime: 30_000,
   });
 
   const effectiveProductOrders = apiProductOrders.length > 0 ? apiProductOrders : productOrders;
@@ -629,79 +625,75 @@ function Dashboard() {
   );
   const filteredFarms = useMemo(() => allFarms.filter(isMatchDate), [allFarms, selectedMonth, selectedYear, startDate, endDate]);
   const filteredSellers = useMemo(() => allSellers.filter(isMatchDate), [allSellers, selectedMonth, selectedYear, startDate, endDate]);
+  const filteredVets = useMemo(() => allVets.filter(isMatchDate), [allVets, selectedMonth, selectedYear, startDate, endDate]);
   const allCattleCombined = useMemo(() => {
     const map = new Map<string, any>();
-    cattleDetails.forEach((c: any) => {
-      const key = c.cattleId || c.rfid || c.tagNo || c.id;
-      if (!key) return;
-      map.set(key, {
-        ...c,
-        id: key,
-        title: getLocalizedText(c.cattleName || c.name || c.title || (c.tagNo ? `Cattle #${c.tagNo}` : "Dairy Cattle")),
-        breed: getLocalizedText(c.breed?.key || c.breed || "—"),
-        species: getLocalizedText(c.species, "Cow"),
-        rfid: getLocalizedText(c.rfid || c.tagNo, key),
-        status: getLocalizedText(c.status, "Active"),
-        price: Number(c.price || c.value || 0),
-        milkYield: getLocalizedText(c.milkYield || c.dailyYield, "—"),
-        ownerName: getLocalizedText(c.ownerName || c.farmerName || c.sellerName, "Farmer"),
-        ownerPhone: c.phone || c.sellerPhone || c.phoneNumber || "—",
-        ownerUid: c.ownerUid || c.userId || c.farmerId || "",
-        village: getLocalizedText(c.village || c.district || c.location, "—"),
-        state: getLocalizedText(c.state, "—"),
-        images: [c.faceViewImagePath || c.faceView, c.leftViewImagePath || c.leftView, c.rightViewImagePath || c.rightView, c.muzzleViewImagePath || c.muzzleView, c.udderViewImagePath || c.udderView, c.topViewImagePath || c.bottomView || c.topview, c.farmerViewImagePath || c.farmerView].filter(Boolean),
-        source: "cattle_details",
-        createdAt: c.createdAt || c.registeredAt || null,
-      });
+    const usersById = new Map<string, any>();
+    [...firestoreUsers, ...allUsers].forEach((user: any) => {
+      if (user.id) usersById.set(user.id, user);
+      if (user.uid) usersById.set(user.uid, user);
     });
-    cattle.forEach((c: any) => {
-      const key = c.cattleId || c.rfid || c.tagNo || c.id;
+
+    [...groupCattles, ...groupCattle, ...cattle].forEach((c: any) => {
+      const tag = getLocalizedText(
+        c.tagNo || c.tagNumber || c.earTagNo || c.rfid,
+        ""
+      );
+      const path = c._path || c.path || "";
+      const key =
+        tag && tag !== "—"
+          ? tag
+          : c.cattleId || c.id || path;
       if (!key) return;
-      const existing = map.get(key) || {};
-      map.set(key, {
+      const pathParts = String(c._path || c.path || "").split("/");
+      const userIndex = pathParts.indexOf("users");
+      const pathOwnerUid = userIndex >= 0 ? pathParts[userIndex + 1] : "";
+      const ownerUid = c.ownerUid || c.userId || c.farmerId || pathOwnerUid;
+      const ownerUser = usersById.get(ownerUid) || {};
+      const existing = map.get(String(key)) || {};
+      const images = [
+        c.faceViewImagePath || c.faceView,
+        c.leftViewImagePath || c.leftView,
+        c.rightViewImagePath || c.rightView,
+        c.muzzleViewImagePath || c.muzzleView,
+        c.udderViewImagePath || c.udderView,
+        c.topViewImagePath || c.bottomView || c.topview,
+        c.farmerViewImagePath || c.farmerView,
+        ...(Array.isArray(c.photos) ? c.photos : []),
+      ].filter(Boolean);
+      map.set(String(key), {
         ...existing,
         ...c,
         id: key,
-        title: getLocalizedText(c.title || c.cattleName || existing.title || (c.tagNo ? `Cattle #${c.tagNo}` : "Dairy Cattle")),
+        title: getLocalizedText(c.cattleName || c.name || c.title || existing.title || (tag ? `Cattle #${tag}` : "Dairy Cattle")),
         breed: getLocalizedText(c.breed?.key || c.breed || existing.breed || "—"),
         species: getLocalizedText(c.species || existing.species, "Cow"),
-        rfid: getLocalizedText(c.rfid || c.tagNo || existing.rfid, key),
+        rfid: getLocalizedText(c.rfid || c.rfidTag || tag || existing.rfid, String(key)),
         status: getLocalizedText(c.status || existing.status, "Active"),
         price: Number(c.price || existing.price || 0),
         milkYield: getLocalizedText(c.milkYield || c.dailyYield || existing.milkYield, "—"),
-        ownerName: getLocalizedText(c.ownerName || c.sellerName || existing.ownerName, "Farmer"),
-        ownerPhone: c.phone || c.sellerPhone || existing.ownerPhone || "—",
-        ownerUid: c.ownerUid || c.sellerId || existing.ownerUid || "",
-        state: getLocalizedText(c.state || existing.state, "—"),
-        images: (c.images && Array.isArray(c.images) && c.images.length > 0) ? c.images : existing.images || [],
-        createdAt: c.createdAt || existing.createdAt || null,
-      });
-    });
-    apiCattle.forEach((c: any) => {
-      const key = c.cattleId || c.rfid || c.tagNo || c.id;
-      if (!key || map.has(key)) return;
-      map.set(key, {
-        ...c,
-        id: key,
-        title: getLocalizedText(c.title || c.cattleName || (c.tagNo ? `Cattle #${c.tagNo}` : "Dairy Cattle")),
-        breed: getLocalizedText(c.breed?.key || c.breed || "—"),
-        species: getLocalizedText(c.species, "Cow"),
-        rfid: getLocalizedText(c.rfid || c.tagNo, key),
-        status: getLocalizedText(c.status, "Active"),
-        price: Number(c.price || c.value || 0),
-        milkYield: getLocalizedText(c.milkYield || c.dailyYield, "—"),
-        ownerName: getLocalizedText(c.ownerName || c.farmerName || c.sellerName, "Farmer"),
-        ownerPhone: c.phone || c.sellerPhone || "—",
-        ownerUid: c.ownerUid || c.sellerId || "",
-        state: getLocalizedText(c.state, "—"),
-        images: (c.images && Array.isArray(c.images) && c.images.length > 0) ? c.images : [],
-        createdAt: c.createdAt || null,
+        ownerName: getLocalizedText(c.ownerName || c.farmerName || c.sellerName || ownerUser.name || ownerUser.displayName || existing.ownerName, "Farmer"),
+        ownerPhone: c.phone || c.sellerPhone || c.phoneNumber || ownerUser.phoneNumber || ownerUser.phone || existing.ownerPhone || "—",
+        ownerUid: ownerUid || existing.ownerUid || "",
+        village: getLocalizedText(c.village || c.district || c.location || ownerUser.village || existing.village, "—"),
+        state: getLocalizedText(c.state || ownerUser.state || existing.state, "—"),
+        images: c.images && Array.isArray(c.images) && c.images.length > 0
+          ? c.images
+          : images.length > 0
+            ? images
+            : existing.images || [],
+        createdAt: c.createdAt || c.registeredAt || c.date || c.timestamp || existing.createdAt || null,
       });
     });
     return Array.from(map.values());
-  }, [cattleDetails, cattle, apiCattle]);
+  }, [groupCattles, groupCattle, cattle, firestoreUsers, allUsers]);
 
   const filteredCattle = useMemo(() => allCattleCombined.filter(isMatchDate), [allCattleCombined, selectedMonth, selectedYear, startDate, endDate]);
+  const isCattleLoading =
+    groupCattlesLoading ||
+    groupCattleLoading ||
+    marketplaceCattleLoading ||
+    (cattle.length === 0 && backendMarketplaceCattleLoading);
   const filteredProducts = useMemo(() => products.filter(isMatchDate), [products, selectedMonth, selectedYear, startDate, endDate]);
   const filteredProductOrders = useMemo(
     () => effectiveProductOrders.filter(isMatchDate),
@@ -720,9 +712,12 @@ function Dashboard() {
   const farmersCount = filteredFarmers.length;
   const verifiedFarmersCount = filteredVerifiedFarmers.length;
   const farmsCount = (selectedMonth === "all" && selectedYear === "all" && !startDate && !endDate) ? allFarms.length : filteredFarms.length;
+  const farmCountLoading =
+    isInitialLoading ||
+    (farmsCount === 0 && (groupFarmsLoading || topFarmsLoading || apiFarmsLoading));
   const sellersCount = filteredSellers.length;
   const cattleCount = filteredCattle.length;
-  const vetsCount = allVets.length || 31;
+  const vetsCount = filteredVets.length;
   const productsCount = products.length;
   const periodProductsCount = filteredProducts.length;
   const bestSellersCount = filteredBestSellers.length || bestSellers.length;
@@ -785,7 +780,7 @@ function Dashboard() {
       rows.push(["Verified Farmers", String(verifiedFarmersCount)]);
       rows.push(["Total Registered Farms", String(farmsCount)]);
       rows.push(["Total Registered Sellers", String(sellersCount)]);
-      rows.push(["Cattle Listed in Marketplace", String(cattleCount)]);
+      rows.push(["Registered Cattle", String(cattleCount)]);
       rows.push(["Total Products Catalog", String(productsCount)]);
       rows.push(["Best Seller Products", String(bestSellersCount)]);
       rows.push(["Available Coupons", String(activeCouponsCount)]);
@@ -852,14 +847,15 @@ function Dashboard() {
     const fCount = farmersCount;
     const sCount = sellersCount;
     const vCount = vetsCount;
-    const totalCount = Math.max(allUsers.length || 700, fCount + sCount + vCount);
+    const totalCount = Math.max(allUsers.length, fCount + sCount + vCount);
+    const percentageTotal = totalCount || 1;
     const buyersCount = Math.max(0, totalCount - fCount - sCount - vCount);
 
     return [
-      { name: "Farmers", value: fCount, color: "#10b981", percent: Math.round((fCount / totalCount) * 100) },
-      { name: "Marketplace Sellers", value: sCount, color: "#3b82f6", percent: Math.round((sCount / totalCount) * 100) },
-      { name: "Veterinarians", value: vCount, color: "#8b5cf6", percent: Math.round((vCount / totalCount) * 100) },
-      { name: "Buyers & Others", value: buyersCount, color: "#f59e0b", percent: Math.round((buyersCount / totalCount) * 100) },
+      { name: "Farmers", value: fCount, color: "#10b981", percent: Math.round((fCount / percentageTotal) * 100) },
+      { name: "Marketplace Sellers", value: sCount, color: "#3b82f6", percent: Math.round((sCount / percentageTotal) * 100) },
+      { name: "Veterinarians", value: vCount, color: "#8b5cf6", percent: Math.round((vCount / percentageTotal) * 100) },
+      { name: "Buyers & Others", value: buyersCount, color: "#f59e0b", percent: Math.round((buyersCount / percentageTotal) * 100) },
     ];
   }, [allUsers, farmersCount, sellersCount, vetsCount]);
 
@@ -1181,7 +1177,9 @@ function Dashboard() {
 
           <div className="max-h-[60vh] overflow-y-auto divide-y divide-border/40 border rounded-2xl">
             {list.length === 0 ? (
-              <div className="p-8 text-center text-xs text-muted-foreground">No cattle listed in {periodLabel}.</div>
+              <div className="p-8 text-center text-xs text-muted-foreground">
+                {isCattleLoading ? "Loading registered cattle..." : `No cattle registered in ${periodLabel}.`}
+              </div>
             ) : (
               list.map((c: any, i: number) => {
                 const img = c.images && c.images[0] ? c.images[0] : c.imageUrl || c.faceViewImagePath || null;
@@ -1213,8 +1211,8 @@ function Dashboard() {
                         </div>
                       </div>
                     </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-bold text-primary">{c.price ? `₹${Number(c.price).toLocaleString()}` : "Market"}</div>
+                              <div className="text-right shrink-0">
+                                <div className="font-bold text-primary">{c.price ? `₹${Number(c.price).toLocaleString()}` : "Registered"}</div>
                       {c.status && c.status.toLowerCase() !== "active" && (
                         <div className="text-[10px] text-muted-foreground">{c.status}</div>
                       )}
@@ -1438,7 +1436,11 @@ function Dashboard() {
                     <div className="text-[11px] text-muted-foreground mt-1">{c.description || c.title || "Marketplace discount"}</div>
                   </div>
                   <div className="text-right">
-                    <span className="font-bold text-foreground">{c.discountType === "percent" ? `${c.discountValue}% OFF` : `₹${c.discountValue} OFF`}</span>
+                    <span className="font-bold text-foreground">
+                      {String(c.type || c.discountType || "").toLowerCase().includes("percent")
+                        ? `${c.value ?? c.discountValue ?? 0}% OFF`
+                        : `₹${c.value ?? c.discountValue ?? 0} OFF`}
+                    </span>
                   </div>
                 </div>
               ))
@@ -1458,28 +1460,28 @@ function Dashboard() {
             <Link to="/farmers" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">🌾 Farmers</span>
-                <span className="text-xs font-mono font-bold text-primary">{farmersCount}</span>
+                <span className="text-xs font-mono font-bold text-primary">{isInitialLoading ? "…" : farmersCount}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Manage dairy producers & farms</p>
             </Link>
             <Link to="/sellers" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">🏪 Sellers</span>
-                <span className="text-xs font-mono font-bold text-blue-600">{sellersCount}</span>
+                <span className="text-xs font-mono font-bold text-blue-600">{isInitialLoading ? "…" : sellersCount}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Marketplace vendors & stores</p>
             </Link>
             <Link to="/vets" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">🩺 Veterinarians</span>
-                <span className="text-xs font-mono font-bold text-purple-600">{vetsCount}</span>
+                <span className="text-xs font-mono font-bold text-purple-600">{isInitialLoading ? "…" : vetsCount}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Licensed doctors & telemedicine</p>
             </Link>
             <Link to="/users" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">👥 All App Users</span>
-                <span className="text-xs font-mono font-bold text-emerald-600">{allUsers.length || 308}</span>
+                <span className="text-xs font-mono font-bold text-emerald-600">{isInitialLoading ? "…" : allUsers.length}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Firebase auth & buyer accounts</p>
             </Link>
@@ -1496,17 +1498,17 @@ function Dashboard() {
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Link to="/farms" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
-              <div className="text-xl font-black text-foreground">{farmsCount}</div>
+              <div className="text-xl font-black text-foreground">{farmCountLoading ? "…" : farmsCount}</div>
               <div className="text-xs font-bold text-foreground mt-0.5">🏡 Registered Farms</div>
               <p className="text-[11px] text-muted-foreground mt-1">Geo-mapped dairy farm facilities</p>
             </Link>
             <Link to="/marketplace/cattle" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
-              <div className="text-xl font-black text-amber-600">{cattleCount}</div>
+              <div className="text-xl font-black text-amber-600">{marketplaceCattleCountDisplay}</div>
               <div className="text-xs font-bold text-foreground mt-0.5">🐄 Listed Cattle</div>
               <p className="text-[11px] text-muted-foreground mt-1">Verified cattle breeds & RFID records</p>
             </Link>
             <Link to="/marketplace/products" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
-              <div className="text-xl font-black text-primary">{productsCount}</div>
+              <div className="text-xl font-black text-primary">{productsLoading ? "…" : productsCount}</div>
               <div className="text-xs font-bold text-foreground mt-0.5">📦 Products Catalog</div>
               <p className="text-[11px] text-muted-foreground mt-1">Feed, supplements, and supplies</p>
             </Link>
@@ -1737,13 +1739,13 @@ function Dashboard() {
       case "sellers":
         return `Registered Marketplace Sellers (${sellersCount})`;
       case "cattle":
-        return `Cattle Listed in Marketplace (${cattleCount})`;
+        return `Registered Cattle (${cattleCount})`;
       case "orders":
         return `Product Marketplace Orders (${filteredProductOrders.length})`;
       case "commerce_tokens":
         return `Commerce & Token Advances (${filteredProductOrders.length} Orders, ${filteredCattleOrders.length} Tokens)`;
       case "products":
-        return `Total Marketplace Products (${productsCount})`;
+        return `Total Marketplace Products (${productsLoading ? "…" : productsCount})`;
       case "best_sellers":
         return `Best Seller Products (${bestSellersCount})`;
       case "coupons":
@@ -1751,9 +1753,13 @@ function Dashboard() {
       case "logins":
         return `User App Logins in ${periodLabel} (${activeLogins.length})`;
       case "roles":
-        return `Ecosystem Role Segregation (${allUsers.length || 308} Total Accounts)`;
+        return `Ecosystem Role Segregation (${allUsers.length} Total Accounts)`;
       case "assets_catalog":
-        return `Assets & Marketplace Catalog (${farmsCount + cattleCount + productsCount} Items)`;
+        return productsLoading || marketplaceCattleCountLoading
+          ? "Assets & Marketplace Catalog (loading counts…)"
+          : marketplaceCattleCountError
+          ? `Assets & Marketplace Catalog (${farmsCount} Farms, marketplace cattle count unavailable, ${productsCount} Products)`
+          : `Assets & Marketplace Catalog (${farmsCount + marketplaceCattleCount + productsCount} Items)`;
       case "fulfillment":
         return "Fulfillment, Logistics & Tele-Care Pipeline";
       default:
@@ -1919,7 +1925,7 @@ function Dashboard() {
         />
         <Kpi
           label="Registered Farms"
-          value={isInitialLoading ? "…" : farmsCount.toLocaleString()}
+          value={farmCountLoading ? "…" : farmsCount.toLocaleString()}
           delta="Registered locations"
           up
           icon={Landmark}
@@ -1943,18 +1949,18 @@ function Dashboard() {
         />
         <Kpi
           label="Cattle Registered"
-          value={isInitialLoading ? "…" : cattleCount.toLocaleString()}
-          delta={`${filteredCattleOrders.length} booked`}
+          value={isCattleLoading ? "…" : cattleCount.toLocaleString()}
+          delta={cattleOrdersLoading ? "Loading orders…" : `${filteredCattleOrders.length} booked`}
           up
           icon={Beef}
           tint="bg-amber-500/10 text-amber-600"
           onClick={() => {
-            navigate({ to: "/marketplace/cattle" });
+            navigate({ to: "/cattle" });
           }}
         />
         <Kpi
           label="Total Products"
-          value={isInitialLoading ? "…" : productsCount.toLocaleString()}
+          value={productsLoading ? "…" : productsCount.toLocaleString()}
           delta={`${periodProductsCount} in period`}
           up
           icon={ShoppingBag}
@@ -1965,7 +1971,7 @@ function Dashboard() {
         />
         <Kpi
           label="Product Orders"
-          value={isInitialLoading ? "…" : filteredProductOrders.length.toLocaleString()}
+          value={isInitialLoading || productOrdersLoading || apiProductOrdersLoading ? "…" : filteredProductOrders.length.toLocaleString()}
           delta="Marketplace orders"
           up
           icon={PackageCheck}
@@ -1977,7 +1983,7 @@ function Dashboard() {
         />
         <Kpi
           label="Available Coupons"
-          value={isInitialLoading ? "…" : activeCouponsCount.toLocaleString()}
+          value={isInitialLoading || couponsLoading ? "…" : activeCouponsCount.toLocaleString()}
           delta="Live marketplace"
           up
           icon={Ticket}
@@ -2063,7 +2069,7 @@ function Dashboard() {
               </div>
               <div className="mt-4 pt-3 border-t border-border/40">
                 <div className="text-2xl font-black text-foreground">
-                  {allUsers.length || 308}
+                  {isInitialLoading ? "…" : allUsers.length}
                 </div>
                 <div className="text-[10px] text-emerald-600 font-semibold mt-0.5 flex items-center gap-1">
                   <CheckCheck className="h-3 w-3" /> {activeLogins.length} Logins in period
@@ -2096,11 +2102,11 @@ function Dashboard() {
               <div className="mt-4 pt-3 border-t border-border/40 space-y-1 text-[11px]">
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🌾 Farmers:</span>
-                  <span className="font-bold text-foreground">{farmersCount}</span>
+                  <span className="font-bold text-foreground">{isInitialLoading ? "…" : farmersCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🏪 Sellers:</span>
-                  <span className="font-bold text-foreground">{sellersCount}</span>
+                  <span className="font-bold text-foreground">{isInitialLoading ? "…" : sellersCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🩺 Vets:</span>
@@ -2134,7 +2140,7 @@ function Dashboard() {
               <div className="mt-4 pt-3 border-t border-border/40 space-y-1 text-[11px]">
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🏡 Farms:</span>
-                  <span className="font-bold text-foreground">{farmsCount}</span>
+                  <span className="font-bold text-foreground">{farmCountLoading ? "…" : farmsCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🐄 Cattle:</span>
@@ -2142,7 +2148,7 @@ function Dashboard() {
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">📦 Products:</span>
-                  <span className="font-bold text-foreground">{productsCount}</span>
+                  <span className="font-bold text-foreground">{productsLoading ? "…" : productsCount}</span>
                 </div>
               </div>
             </div>
@@ -2195,7 +2201,7 @@ function Dashboard() {
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-1 rounded-lg bg-background border font-mono text-[11px] font-medium text-muted-foreground">
-                308 Users → {farmersCount} Farmers → {farmsCount} Farms → {productsCount} Products → {filteredProductOrders.length} Orders
+                {isInitialLoading ? "…" : allUsers.length} Users → {isInitialLoading ? "…" : farmersCount} Farmers → {farmCountLoading ? "…" : farmsCount} Farms → {productsLoading ? "…" : productsCount} Products → {productOrdersLoading || apiProductOrdersLoading ? "…" : filteredProductOrders.length} Orders
               </span>
             </div>
           </div>
@@ -2343,7 +2349,7 @@ function Dashboard() {
                 </PieChart>
               </ResponsiveContainer>
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-2xl font-black text-foreground">{allUsers.length || 308}</span>
+                <span className="text-2xl font-black text-foreground">{isInitialLoading ? "…" : allUsers.length}</span>
                 <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">Total Users</span>
               </div>
             </div>
@@ -2465,7 +2471,7 @@ function Dashboard() {
 
       {/* Interactive Detail Modal Dialog */}
       <Dialog open={modalType !== null} onOpenChange={(open) => !open && setModalType(null)}>
-        <DialogContent className="sm:max-w-2xl rounded-3xl p-6">
+        <DialogContent className="w-[calc(100vw-2rem)] max-w-2xl max-h-[90vh] overflow-x-hidden overflow-y-auto rounded-3xl p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle className="text-lg font-bold text-foreground">
               {getModalTitle()}

@@ -5,7 +5,8 @@ import { ref, listAll, getMetadata, getDownloadURL } from "firebase/storage";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { FileText, Download, Eye, RefreshCw } from "lucide-react";
+import { DataLoadError } from "@/components/admin/LoadingState";
+import { FileText, Download, Eye } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogClose } from "@/components/ui/dialog";
 import { toast } from "sonner";
@@ -39,18 +40,20 @@ function formatBytes(bytes: number, decimals = 2) {
 function InvoicesPage() {
   const [invoices, setInvoices] = useState<InvoiceItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<Error | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedInvoice, setSelectedInvoice] = useState<InvoiceItem | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
   const fetchInvoices = async () => {
     setLoading(true);
+    setLoadError(null);
     const isMockKey = !import.meta.env.VITE_FIREBASE_API_KEY || 
                       import.meta.env.VITE_FIREBASE_API_KEY === "mock-api-key" || 
                       import.meta.env.VITE_FIREBASE_API_KEY.includes("YOUR_ACTUAL");
 
     if (isMockKey) {
-      setInvoices([]);
+      setLoadError(new Error("Firebase Storage is not configured."));
       setLoading(false);
       return;
     }
@@ -125,8 +128,8 @@ function InvoicesPage() {
       } catch (backendErr) {
         console.error("Backend storage invoices fetch error:", backendErr);
       }
+      setLoadError(new Error("Failed to retrieve storage invoices. Check your connection and try again."));
       toast.error("Failed to retrieve storage invoices.");
-      setInvoices([]);
     } finally {
       setLoading(false);
     }
@@ -177,12 +180,15 @@ function InvoicesPage() {
             >
               <Download className="h-4 w-4" /> Export CSV
             </Button>
-            <Button variant="outline" size="sm" onClick={fetchInvoices} className="gap-1.5" disabled={loading}>
-              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /> Refresh
-            </Button>
           </div>
         }
       />
+
+      {loadError && invoices.length > 0 && (
+        <div className="mb-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3">
+          <DataLoadError error={loadError} onRetry={() => { void fetchInvoices(); }} />
+        </div>
+      )}
 
       <Card className="rounded-2xl overflow-hidden p-4 mb-6">
         <div className="flex items-center gap-3 mb-4">
@@ -201,6 +207,10 @@ function InvoicesPage() {
           <div className="flex flex-col items-center justify-center py-20 gap-3">
             <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
             <p className="text-sm text-muted-foreground">Listing files from Firebase Storage...</p>
+          </div>
+        ) : loadError && invoices.length === 0 ? (
+          <div className="py-16">
+            <DataLoadError error={loadError} onRetry={() => { void fetchInvoices(); }} />
           </div>
         ) : filteredInvoices.length === 0 ? (
           <div className="text-center text-muted-foreground py-20">

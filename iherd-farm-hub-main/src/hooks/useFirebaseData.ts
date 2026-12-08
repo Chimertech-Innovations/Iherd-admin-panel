@@ -1,21 +1,115 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { onAuthStateChanged } from "firebase/auth";
 import { collection, collectionGroup, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField } from "firebase/firestore";
-import { db } from "../lib/firebase";
-import { getApiBaseUrlSync, fastFetchBackend } from "../lib/apiClient";
+import { auth, db } from "../lib/firebase";
+import { getApiBaseUrlSync, fastFetchBackend, fetchApiJson } from "../lib/apiClient";
 import { PRODUCT_CATEGORIES } from "../lib/categories";
 
 export const API_BASE = getApiBaseUrlSync();
+
+let firebaseAuthReady: Promise<void> | undefined;
+
+function waitForFirebaseAuthReady(): Promise<void> {
+  if (!firebaseAuthReady) {
+    firebaseAuthReady = new Promise<void>((resolve, reject) => {
+      let unsubscribe: (() => void) | undefined;
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        unsubscribe?.();
+        if (error) reject(error);
+        else resolve();
+      };
+
+      unsubscribe = onAuthStateChanged(auth, () => finish(), (error) => finish(error));
+      if (settled) unsubscribe();
+    });
+  }
+  return firebaseAuthReady;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function getFirestoreErrorCode(error: unknown): string {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = error.code;
+    if (typeof code === "string") return code;
+  }
+  return "unknown";
+}
+
+const FIREBASE_STANDARD_CLAIMS = new Set([
+  "iss",
+  "aud",
+  "auth_time",
+  "user_id",
+  "sub",
+  "iat",
+  "exp",
+  "email",
+  "email_verified",
+  "firebase",
+]);
+
+function logFirestoreReadError(
+  target: { type: "collection" | "collectionGroup"; name: string },
+  error: unknown,
+) {
+  if (!import.meta.env.DEV) return;
+
+  const user = auth.currentUser;
+  console.error("[Firestore] Read failed", {
+    query: target.type,
+    collection: target.name,
+    code: getFirestoreErrorCode(error),
+    authStateSettled: true,
+    firebaseAuthUser: user ? { uid: user.uid, email: user.email } : null,
+    error,
+  });
+
+  if (user) {
+    void user
+      .getIdTokenResult()
+      .then(({ claims }) => {
+        const customClaims = Object.fromEntries(
+          Object.entries(claims).filter(([key]) => !FIREBASE_STANDARD_CLAIMS.has(key)),
+        );
+        console.info("[Firebase Auth] Custom claims for Firestore read", {
+          collection: target.name,
+          uid: user.uid,
+          customClaims,
+        });
+      })
+      .catch((claimsError: unknown) => {
+        console.error("[Firebase Auth] Could not inspect custom claims", {
+          collection: target.name,
+          uid: user.uid,
+          error: claimsError,
+        });
+      });
+  }
+}
+
+function queryLoadError(resource: string, cause?: unknown): Error {
+  const detail = cause instanceof Error ? ` ${cause.message}` : "";
+  return new Error(`Could not load ${resource}.${detail}`);
+}
 
 export function useFirebaseCollectionGroup<T>(collectionId: string) {
   const isMockKey = !import.meta.env.VITE_FIREBASE_API_KEY || 
                     import.meta.env.VITE_FIREBASE_API_KEY === "mock-api-key" || 
                     import.meta.env.VITE_FIREBASE_API_KEY.includes("YOUR_ACTUAL");
 
-  return useQuery({
+  return useQuery<T[]>({
     queryKey: ["collectionGroup", collectionId],
     queryFn: async () => {
+      let firebaseError: unknown;
       if (!isMockKey) {
         try {
+          await waitForFirebaseAuthReady();
           const colRef = collectionGroup(db, collectionId);
           const snapshot = await getDocs(colRef);
           if (!snapshot.empty) {
@@ -26,23 +120,41 @@ export function useFirebaseCollectionGroup<T>(collectionId: string) {
             if (results.length > 0) return results as T[];
           }
         } catch (error) {
-          console.warn(`Client Firebase error for collectionGroup ${collectionId}, attempting backend fallback:`, error);
+          firebaseError = error;
+          logFirestoreReadError({ type: "collectionGroup", name: collectionId }, error);
         }
+      } else {
+        firebaseError = new Error("The Firebase browser client is not configured.");
       }
 
-      // Backend Admin SDK Fallback (25s timeout for large collection group queries)
+      const apiPath = `/api/admin/collection-group/${encodeURIComponent(collectionId)}`;
       try {
-        const json = await fastFetchBackend<{ data?: any[] }>(`/api/admin/collection-group/${collectionId}`, 25000);
-        if (Array.isArray(json?.data) && json.data.length > 0) {
-          return json.data as T[];
+        const json = await fetchApiJson<{ data?: T[] }>(apiPath, undefined, 25000, 0);
+        if (Array.isArray(json?.data)) return json.data;
+        throw new Error(`The backend returned an invalid response for collection group "${collectionId}".`);
+      } catch (error) {
+        if (import.meta.env.DEV) {
+          console.error("[Backend Admin API] Collection-group fallback failed", {
+            collection: collectionId,
+            endpoint: apiPath,
+            error,
+          });
         }
-      } catch (e) {}
-
-      return [] as T[];
+        if (firebaseError || isMockKey) {
+          const detail = firebaseError
+            ? `${errorMessage(firebaseError)} Backend fallback failed: ${errorMessage(error)}`
+            : errorMessage(error);
+          throw queryLoadError(
+            `${collectionId} records from Firestore or the admin API`,
+            new Error(detail),
+          );
+        }
+        return [];
+      }
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
     refetchOnMount: true,
   });
 }
@@ -55,30 +167,57 @@ export function useFirebaseCollection<T>(collectionPath: string) {
   return useQuery({
     queryKey: [collectionPath],
     queryFn: async () => {
-      if (isMockKey) {
-        return [];
-      }
-      try {
-        const segments = collectionPath.split("/").filter(Boolean);
-        const colRef = collection(db, segments[0], ...segments.slice(1));
-        const snapshot = await getDocs(colRef);
-        if (snapshot.empty) {
-          return [];
+      let firebaseError: unknown;
+      if (!isMockKey) {
+        try {
+          await waitForFirebaseAuthReady();
+          const segments = collectionPath.split("/").filter(Boolean);
+          const colRef = collection(db, segments[0], ...segments.slice(1));
+          const snapshot = await getDocs(colRef);
+          if (snapshot.empty) return [];
+          const results: any[] = [];
+          snapshot.forEach((doc) => {
+            results.push({ id: doc.id, ...doc.data() });
+          });
+          return results as T[];
+        } catch (error) {
+          firebaseError = error;
+          logFirestoreReadError({ type: "collection", name: collectionPath }, error);
         }
-        const results: any[] = [];
-        snapshot.forEach((doc) => {
-          results.push({ id: doc.id, ...doc.data() });
-        });
-        return results as T[];
+      } else {
+        firebaseError = new Error("The Firebase browser client is not configured.");
+      }
+
+      const apiPath = `/api/admin/collection/${collectionPath
+        .split("/")
+        .filter(Boolean)
+        .map(encodeURIComponent)
+        .join("/")}`;
+      try {
+        const response = await fetchApiJson<{ data?: T[] }>(apiPath, undefined, 25000, 0);
+        if (Array.isArray(response?.data)) return response.data;
+        throw new Error(`The backend returned an invalid response for collection "${collectionPath}".`);
       } catch (error) {
-        console.warn(`Error fetching ${collectionPath} from Firebase:`, error);
-        return [];
+        if (import.meta.env.DEV) {
+          console.error("[Backend Admin API] Collection fallback failed", {
+            collection: collectionPath,
+            endpoint: apiPath,
+            error,
+          });
+        }
+        const detail = firebaseError
+          ? `${errorMessage(firebaseError)} Backend fallback failed: ${errorMessage(error)}`
+          : errorMessage(error);
+        throw queryLoadError(
+          `${collectionPath} from Firestore or the admin API`,
+          new Error(detail),
+        );
       }
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 }
 
@@ -90,8 +229,8 @@ export function useFirebaseDoc<T>(collectionPath: string, docId: string) {
   return useQuery({
     queryKey: [collectionPath, docId],
     queryFn: async () => {
-      if (isMockKey || !docId) {
-        return null;
+      if (isMockKey) {
+        throw queryLoadError(`${collectionPath}/${docId}; Firebase is not configured`);
       }
       try {
         const segments = collectionPath.split("/").filter(Boolean);
@@ -103,15 +242,14 @@ export function useFirebaseDoc<T>(collectionPath: string, docId: string) {
         return { id: snapshot.id, ...snapshot.data() } as T;
       } catch (error) {
         console.warn(`Error fetching ${collectionPath}/${docId} from Firebase:`, error);
-        return null;
+        throw queryLoadError(`${collectionPath}/${docId} from Firestore`, error);
       }
     },
     enabled: !!docId,
-    initialData: null,
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 }
 
@@ -130,6 +268,7 @@ export function useTokenAdvance() {
   const query = useQuery<{ rates: TokenAdvanceRates; items: any[] }>({
     queryKey: ["token-advance"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Direct Firestore Client SDK first (< 150ms)
       try {
         const colRef = collection(db, "token-advance");
@@ -147,6 +286,7 @@ export function useTokenAdvance() {
           return { rates, items };
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK token advance error, trying backend:", err);
       }
 
@@ -163,15 +303,16 @@ export function useTokenAdvance() {
         console.warn("Backend token advance fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("token advance settings", firebaseError);
       return {
         rates: { cow: 200, buffalo: 250, goat: 100, sheep: 50 },
         items: [],
       };
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const updateRates = useMutation({
@@ -225,6 +366,7 @@ export function useCoupons() {
   const query = useQuery<Coupon[]>({
     queryKey: ["coupons_code"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Direct Firestore client SDK first (< 150ms)
       try {
         const colRef = collection(db, "product_marketplace", "main", "coupons_code");
@@ -258,25 +400,27 @@ export function useCoupons() {
           return results;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK coupons fetch error, trying backend:", err);
       }
 
       // 2. Fast Backend fallback with 2.5s timeout
       try {
         const data = await fastFetchBackend<{ coupons?: any[] }>("/api/admin/coupons", 2500);
-        if (data?.coupons && data.coupons.length > 0) {
+        if (Array.isArray(data?.coupons)) {
           return data.coupons as Coupon[];
         }
       } catch (err) {
         console.warn("Backend coupons fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("coupons", firebaseError);
       return [];
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const saveCoupon = useMutation({
@@ -357,6 +501,7 @@ export function useBestSellers() {
   const query = useQuery<any[]>({
     queryKey: ["bestSellers"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Direct Firestore first (< 150ms)
       try {
         const colRef = collection(db, "product_marketplace", "main", "products");
@@ -372,25 +517,27 @@ export function useBestSellers() {
           if (results.length > 0) return results;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK best sellers error, trying backend:", err);
       }
 
       // 2. Fast Backend fallback with 2.5s timeout
       try {
         const data = await fastFetchBackend<{ bestSellers?: any[] }>("/api/admin/best-sellers", 2500);
-        if (data?.bestSellers && data.bestSellers.length > 0) {
+        if (Array.isArray(data?.bestSellers)) {
           return data.bestSellers;
         }
       } catch (err) {
         console.warn("Backend best sellers fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("best sellers", firebaseError);
       return [];
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const toggleBestSeller = useMutation({
@@ -429,6 +576,7 @@ export function useAdminProducts() {
   const query = useQuery<any[]>({
     queryKey: ["product_marketplace/main/products"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Direct Firestore first (< 200ms)
       try {
         const colRef = collection(db, "product_marketplace", "main", "products");
@@ -441,25 +589,27 @@ export function useAdminProducts() {
           if (results.length > 0) return results;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK products error, trying backend:", err);
       }
 
       // 2. Fast Backend fallback with 2.5s timeout
       try {
         const data = await fastFetchBackend<{ products?: any[] }>("/api/admin/products", 2500);
-        if (data?.products && data.products.length > 0) {
+        if (Array.isArray(data?.products)) {
           return data.products;
         }
       } catch (err) {
         console.warn("Backend products fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("products", firebaseError);
       return [];
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const saveProduct = useMutation({
@@ -565,6 +715,7 @@ export function useAdminBanners() {
   const query = useQuery<any[]>({
     queryKey: ["banners"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Direct Firestore first (< 150ms)
       try {
         const colRef = collection(db, "banners");
@@ -578,25 +729,27 @@ export function useAdminBanners() {
           if (results.length > 0) return results;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK banners error, trying backend:", err);
       }
 
       // 2. Fast Backend fallback with 2.5s timeout
       try {
         const data = await fastFetchBackend<{ banners?: any[] }>("/api/admin/banners", 2500);
-        if (data?.banners && Array.isArray(data.banners) && data.banners.length > 0) {
+        if (Array.isArray(data?.banners)) {
           return data.banners;
         }
       } catch (err) {
         console.warn("Backend banners fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("banners", firebaseError);
       return [];
     },
-    staleTime: 600_000,
+    staleTime: 30_000,
     gcTime: 1800_000,
-    refetchOnWindowFocus: false,
-    refetchOnMount: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const saveBanner = useMutation({
@@ -717,6 +870,7 @@ export function useShippingConfig() {
   const query = useQuery<ShippingConfig>({
     queryKey: ["shipping-config"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Client SDK first (< 150ms)
       try {
         const docRef = doc(db, "product_marketplace", "main", "shipping_config", "config");
@@ -725,6 +879,7 @@ export function useShippingConfig() {
           return snap.data() as ShippingConfig;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK shipping config error, trying backend:", err);
       }
 
@@ -736,15 +891,17 @@ export function useShippingConfig() {
         console.warn("Backend shipping config fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("shipping configuration", firebaseError);
       return {
         zones: {},
         pricing: {},
         delivery_time: {},
       };
     },
-    staleTime: 60_000,
+    staleTime: 30_000,
     gcTime: 900_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const updateConfig = useMutation({
@@ -861,6 +1018,7 @@ export function useCombos() {
   const query = useQuery<ComboProduct[]>({
     queryKey: ["marketplace-combos"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Client SDK direct first (< 150ms)
       try {
         const colRef = collection(db, "product_marketplace", "main", "combos");
@@ -873,24 +1031,27 @@ export function useCombos() {
           if (combos.length > 0) return combos;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK combos error, trying backend:", err);
       }
 
       // 2. Fast Backend API fallback (2.5s timeout)
       try {
         const data = await fastFetchBackend<{ combos?: ComboProduct[] }>("/api/admin/combos", 2500);
-        if (Array.isArray(data?.combos) && data.combos.length > 0) {
+        if (Array.isArray(data?.combos)) {
           return data.combos;
         }
       } catch (err) {
         console.warn("Backend combos fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("combo products", firebaseError);
       return [];
     },
-    staleTime: 60_000,
+    staleTime: 30_000,
     gcTime: 900_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const saveCombo = useMutation({
@@ -1104,6 +1265,7 @@ export function usePashuprenuerCourses() {
   const query = useQuery<PashuprenuerCourse[]>({
     queryKey: ["pashuprenuer-courses"],
     queryFn: async () => {
+      let firebaseError: unknown;
       // 1. Client SDK direct first (< 150ms)
       try {
         const colRef = collection(db, "pashuprenuer_courses");
@@ -1117,6 +1279,7 @@ export function usePashuprenuerCourses() {
           if (courses.length > 0) return courses;
         }
       } catch (err) {
+        firebaseError = err;
         console.warn("Client SDK pashuprenuer courses error, trying backend:", err);
       }
 
@@ -1126,18 +1289,20 @@ export function usePashuprenuerCourses() {
         if (!data?.courses) {
           data = await fastFetchBackend<{ courses?: PashuprenuerCourse[] }>("/api/admin/pashupreneur-courses", 2500);
         }
-        if (Array.isArray(data?.courses) && data.courses.length > 0) {
+        if (Array.isArray(data?.courses)) {
           return data.courses;
         }
       } catch (err) {
         console.warn("Backend pashuprenuer courses fetch error:", err);
       }
 
+      if (firebaseError) throw queryLoadError("Pashuprenuer courses", firebaseError);
       return [];
     },
-    staleTime: 60_000,
+    staleTime: 30_000,
     gcTime: 900_000,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
+    refetchOnMount: true,
   });
 
   const saveCourse = useMutation({
@@ -1389,11 +1554,14 @@ export function useProductCategories() {
     queryFn: async () => {
       const results: DynamicCategoryItem[] = [];
       const seenIds = new Set<string>();
+      let sourceSucceeded = false;
+      let sourceError: unknown;
 
       // 1. Direct Client Firestore SDK
       try {
         const colRef = collection(db, "product_marketplace", "main", "categories");
         const snap = await getDocs(colRef);
+        sourceSucceeded = true;
         if (!snap.empty) {
           snap.forEach((d) => {
             const data = d.data();
@@ -1410,17 +1578,17 @@ export function useProductCategories() {
           });
         }
       } catch (err) {
+        sourceError = err;
         console.warn("Client Firestore categories error, trying backend:", err);
       }
 
       // 2. Try Backend API if empty
       if (results.length === 0) {
         try {
-          const base = getApiBaseUrlSync();
-          const res = await fetch(`${base}/api/admin/categories`);
-          if (res.ok) {
-            const json = await res.json();
-            if (Array.isArray(json.categories) && json.categories.length > 0) {
+          const json = await fastFetchBackend<{ categories?: any[] }>("/api/admin/categories", 10000);
+          if (json && Array.isArray(json.categories)) {
+            sourceSucceeded = true;
+            if (json.categories.length > 0) {
               json.categories.forEach((cat: any) => {
                 seenIds.add(cat.id);
                 const img = cat.image || cat.imageUrl || cat.icon || cat.iconUrl || cat.categoryImage || "";
@@ -1436,9 +1604,12 @@ export function useProductCategories() {
             }
           }
         } catch (err) {
+          sourceError = err;
           console.warn("Backend API categories error:", err);
         }
       }
+
+      if (!sourceSucceeded) throw queryLoadError("product categories", sourceError);
 
       // 3. Merge with default static PRODUCT_CATEGORIES so defaults are always available
       PRODUCT_CATEGORIES.forEach((staticCat, idx) => {
@@ -1474,11 +1645,14 @@ export function useProductSubcategories() {
     queryFn: async () => {
       const results: DynamicSubcategoryItem[] = [];
       const seenIds = new Set<string>();
+      let sourceSucceeded = false;
+      let sourceError: unknown;
 
       // 1. Direct Client Firestore SDK
       try {
         const colRef = collection(db, "product_marketplace", "main", "subcategories");
         const snap = await getDocs(colRef);
+        sourceSucceeded = true;
         if (!snap.empty) {
           snap.forEach((d) => {
             const data = d.data();
@@ -1492,17 +1666,17 @@ export function useProductSubcategories() {
           });
         }
       } catch (err) {
+        sourceError = err;
         console.warn("Client Firestore subcategories error, trying backend:", err);
       }
 
       // 2. Try Backend API if empty
       if (results.length === 0) {
         try {
-          const base = getApiBaseUrlSync();
-          const res = await fetch(`${base}/api/admin/subcategories`);
-          if (res.ok) {
-            const json = await res.json();
-            if (Array.isArray(json.subcategories) && json.subcategories.length > 0) {
+          const json = await fastFetchBackend<{ subcategories?: any[] }>("/api/admin/subcategories", 10000);
+          if (json && Array.isArray(json.subcategories)) {
+            sourceSucceeded = true;
+            if (json.subcategories.length > 0) {
               json.subcategories.forEach((sub: any) => {
                 seenIds.add(sub.id);
                 results.push({
@@ -1515,9 +1689,12 @@ export function useProductSubcategories() {
             }
           }
         } catch (err) {
+          sourceError = err;
           console.warn("Backend API subcategories error:", err);
         }
       }
+
+      if (!sourceSucceeded) throw queryLoadError("product subcategories", sourceError);
 
       // 3. Merge with default static subcategories from PRODUCT_CATEGORIES
       PRODUCT_CATEGORIES.forEach((cat) => {
