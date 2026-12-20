@@ -9,11 +9,11 @@ import {
 import { getStorage } from "firebase/storage";
 
 const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID || "mock-project-id";
-const environmentLabel =
-  import.meta.env.VITE_FIREBASE_ENV_LABEL?.trim() ||
-  (projectId === "iherd" ? "PROD" : "DEV");
-const isProductionProject =
-  projectId === "iherd" || environmentLabel.toUpperCase() === "PROD";
+const protectedProject = ["auth-b404a", "iherd"].includes(projectId.trim().toLowerCase());
+const environmentLabel = protectedProject
+  ? "PROD"
+  : import.meta.env.VITE_FIREBASE_ENV_LABEL?.trim() || "DEV";
+const isProductionProject = environmentLabel.toUpperCase() === "PROD";
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "mock-api-key",
@@ -48,4 +48,3 @@ try {
 const storage = getStorage(app);
 
 export { app, auth, db, storage, projectId, environmentLabel, isProductionProject };
-

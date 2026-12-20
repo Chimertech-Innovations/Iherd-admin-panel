@@ -27,7 +27,7 @@ import {
   Download,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -108,7 +108,7 @@ function StatCard({ icon: Icon, label, value, highlight }: { icon: any; label: s
       </div>
       <div className="min-w-0">
         <div className="text-xs text-muted-foreground">{label}</div>
-        <div className="text-lg font-bold truncate">{value}</div>
+        <div className="text-lg font-bold truncate">{value === "…" ? <CardLoader /> : value}</div>
       </div>
     </Card>
   );
@@ -116,9 +116,9 @@ function StatCard({ icon: Icon, label, value, highlight }: { icon: any; label: s
 
 function SellerDetail() {
   const { sellerId } = Route.useParams();
-  const { data: sellers = [] } = useFirebaseCollection<any>("sellers");
-  const { data: users = [] } = useFirebaseCollection<any>("users");
-  const { data: roleDocs = [] } = useFirebaseCollectionGroup<any>("roles");
+  const { data: sellers = [], isLoading: sellersLoading } = useFirebaseCollection<any>("sellers");
+  const { data: users = [], isLoading: usersLoading } = useFirebaseCollection<any>("users");
+  const { data: roleDocs = [], isLoading: roleDocsLoading } = useFirebaseCollectionGroup<any>("roles");
   const { data: marketplaceProducts = [], isLoading: productsLoading } = useAdminProducts();
   const sellerProducts = useMemo(
     () =>
@@ -230,6 +230,10 @@ function SellerDetail() {
       ],
     });
   };
+
+  if ((sellersLoading || usersLoading || roleDocsLoading) && !rawSeller && !rawUser && !sellerRoleDoc) {
+    return <Card loading loadingLabel="Loading seller profile" />;
+  }
 
   return (
     <div>

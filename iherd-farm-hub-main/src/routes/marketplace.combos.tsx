@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { processSquareImage, validateImageFile } from "@/lib/imageProcessor";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1133,7 +1133,7 @@ function CombosPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Total Combos</div>
-            <div className="text-xl font-bold text-foreground">{combos.length} Bundles</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{combos.length} Bundles</>}</div>
           </div>
         </Card>
 
@@ -1143,7 +1143,7 @@ function CombosPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Published Bundles</div>
-            <div className="text-xl font-bold text-foreground">{combos.length} Ready</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{combos.length} Ready</>}</div>
           </div>
         </Card>
 
@@ -1153,7 +1153,7 @@ function CombosPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Featured Best Sellers</div>
-            <div className="text-xl font-bold text-foreground">{bestSellerCount} Featured</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{bestSellerCount} Featured</>}</div>
           </div>
         </Card>
 

@@ -1,11 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { getApiBaseUrlSync, isLocalHostname } from "@/lib/apiClient";
 import { collection, getDocs, limit as fsLimit, query as fsQuery } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 
 const LOCAL_STORAGE_KEY = "iherd_cached_admin_users";
-const LOCAL_STORAGE_UPDATED_AT_KEY = "iherd_cached_admin_users_updated_at";
 
 function getEndpoints(): string[] {
   const primary = getApiBaseUrlSync();
@@ -26,7 +24,6 @@ function getEndpoints(): string[] {
   return endpoints.filter(Boolean);
 }
 
-const KEEP_ALIVE_INTERVAL_MS = 10 * 60 * 1000;
 
 function getLocalCachedUsers(): any[] {
   try {
@@ -43,15 +40,6 @@ function getLocalCachedUsers(): any[] {
     console.warn("Could not read cached admin users:", error);
   }
   return [];
-}
-
-function getLocalCacheUpdatedAt(): number {
-  try {
-    const timestamp = Number(localStorage.getItem(LOCAL_STORAGE_UPDATED_AT_KEY));
-    return Number.isFinite(timestamp) ? timestamp : 0;
-  } catch {
-    return 0;
-  }
 }
 
 function saveTopCachedUsers(users: any[]) {
@@ -75,84 +63,55 @@ function saveTopCachedUsers(users: any[]) {
         createdAt: u.createdAt || null,
       }));
       localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(light));
-      localStorage.setItem(LOCAL_STORAGE_UPDATED_AT_KEY, String(Date.now()));
     }
   } catch (error) {
     console.warn("Could not cache admin users:", error);
   }
 }
 
-/**
- * High-Speed Progressive User Data Fetcher:
- * 1. Fast requests in large chunks (5,000 per chunk instead of 100) to eliminate 80+ network round-trips.
- * 2. 35-second cold-start allowance to wait for Render free-tier container boot.
- * 3. Direct Firestore client fallback if all backend endpoints fail.
- */
-async function fetchProgressiveUsers(
-  onProgress?: (currentUsers: any[], totalServerCount: number, isComplete: boolean) => void
-): Promise<any[]> {
+const PAGE_SIZE = 5000;
+
+async function fetchUserPage(base: string, offset: number, signal: AbortSignal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, offset === 0 ? 35000 : 15000);
+  try {
+    const response = await fetch(
+      `${base}/api/admin/users?limit=${PAGE_SIZE}&offset=${offset}`,
+      { signal: controller.signal },
+    );
+    if (!response.ok) throw new Error(`Account request failed (HTTP ${response.status})`);
+    const page = await response.json();
+    if (!Array.isArray(page.users) || !Number.isSafeInteger(page.total) ||
+        page.users.length !== Math.min(PAGE_SIZE, page.total - offset)) {
+      throw new Error("Incomplete account page");
+    }
+    return page as { users: any[]; total: number };
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+async function fetchDirectory(signal: AbortSignal) {
   for (const base of getEndpoints()) {
     try {
-      // Step 1: Fetch initial large batch (up to 5,000 users in 1 request)
-      const initialController = new AbortController();
-      const initialTimer = setTimeout(() => initialController.abort(), 35000);
-      const res = await fetch(`${base}/api/admin/users?limit=5000&offset=0`, {
-        signal: initialController.signal,
-      });
-      clearTimeout(initialTimer);
-
-      if (res.ok) {
-        const data = await res.json();
-        let loadedUsers: any[] = Array.isArray(data.users) ? data.users : [];
-        const totalServerCount = Number(data.total) || loadedUsers.length;
-        let hasMore = Boolean(data.hasMore) && loadedUsers.length < totalServerCount;
-
-        saveTopCachedUsers(loadedUsers);
-        if (onProgress) {
-          onProgress(loadedUsers, totalServerCount, !hasMore);
-        }
-
-        // Step 2: Fetch remaining balance in large batches (5,000 per chunk)
-        let currentOffset = loadedUsers.length;
-        while (hasMore && currentOffset < totalServerCount) {
-          try {
-            const chunkController = new AbortController();
-            const chunkTimer = setTimeout(() => chunkController.abort(), 10000);
-            const chunkRes = await fetch(
-              `${base}/api/admin/users?limit=5000&offset=${currentOffset}`,
-              { signal: chunkController.signal }
-            );
-            clearTimeout(chunkTimer);
-
-            if (chunkRes.ok) {
-              const chunkData = await chunkRes.json();
-              const chunkUsers = Array.isArray(chunkData.users) ? chunkData.users : [];
-              if (chunkUsers.length === 0) break;
-
-              // Append chunk users avoiding duplicate UIDs
-              const existingUids = new Set(loadedUsers.map((u: any) => u.uid || u.id));
-              const newUsers = chunkUsers.filter((u: any) => !existingUids.has(u.uid || u.id));
-              loadedUsers = [...loadedUsers, ...newUsers];
-
-              currentOffset += chunkUsers.length;
-              hasMore = Boolean(chunkData.hasMore) && currentOffset < totalServerCount;
-
-              if (onProgress) {
-                onProgress(loadedUsers, totalServerCount, !hasMore);
-              }
-            } else {
-              break;
-            }
-          } catch (chunkErr) {
-            console.warn("Progressive user balance chunk fetch interrupted:", chunkErr);
-            break;
-          }
-        }
-
-        return loadedUsers;
+      const first = await fetchUserPage(base, 0, signal);
+      const offsets: number[] = [];
+      for (let offset = PAGE_SIZE; offset < first.total; offset += PAGE_SIZE) offsets.push(offset);
+      // Publish one complete list so other observers never cache a partial result as fresh.
+      const rest = await Promise.all(offsets.map((offset) => fetchUserPage(base, offset, signal)));
+      const users = [first, ...rest].flatMap((page) => page.users);
+      if (rest.some((page) => page.total !== first.total) ||
+          new Set(users.map((user) => user.uid || user.id)).size !== first.total) {
+        throw new Error("Account list changed during pagination");
       }
-    } catch (err) {
-      console.warn(`Failed fetching users from endpoint ${base}, trying fallback:`, err);
+      saveTopCachedUsers(users);
+      return { users, partial: false };
+    } catch (error) {
+      if (signal.aborted) throw error;
+      console.warn("Could not fetch the complete account list:", error);
     }
   }
 
@@ -178,11 +137,7 @@ async function fetchProgressiveUsers(
           createdAt: u.createdAt || null,
         };
       });
-      saveTopCachedUsers(fsUsers);
-      if (onProgress) {
-        onProgress(fsUsers, fsUsers.length, true);
-      }
-      return fsUsers;
+      return { users: fsUsers, partial: true };
     }
   } catch (fsErr) {
     console.warn("Direct Firestore fallback note:", fsErr);
@@ -191,30 +146,18 @@ async function fetchProgressiveUsers(
   throw new Error("Could not load admin users from the backend or Firestore.");
 }
 
-/**
- * Shared hook — fetches all Firebase Auth users from the Express backend with 2-stage progressive loading.
- * - Instant load of first 1,000 users.
- * - Progressive background loading of balance in chunks of 100 until complete.
- */
-export function useAdminUsers() {
-  const queryClient = useQueryClient();
-  const [isFetchingBalance, setIsFetchingBalance] = useState(false);
-  const [totalCount, setTotalCount] = useState<number | null>(null);
+const emptyUsers: any[] = [];
 
-  const query = useQuery<any[]>({
+export function useAdminUsers() {
+  const query = useQuery<{ users: any[]; partial: boolean }>({
     queryKey: ["adminUsers"],
-    queryFn: () =>
-      fetchProgressiveUsers((currentUsers, totalServerCount, isComplete) => {
-        setTotalCount(totalServerCount);
-        setIsFetchingBalance(!isComplete);
-        queryClient.setQueryData(["adminUsers"], currentUsers);
-      }),
-    initialData: () => {
-      const cachedUsers = getLocalCachedUsers();
-      return cachedUsers.length > 0 ? cachedUsers : undefined;
+    queryFn: ({ signal }) => fetchDirectory(signal),
+    // The browser only stores a preview. It must never suppress a full fetch.
+    placeholderData: () => {
+      const users = getLocalCachedUsers();
+      return users.length ? { users, partial: true } : undefined;
     },
-    initialDataUpdatedAt: getLocalCacheUpdatedAt,
-    staleTime: 30_000,
+    staleTime: (query) => query.state.data?.partial ? 0 : 30_000,
     gcTime: 1800_000,
     refetchOnWindowFocus: true,
     refetchOnMount: true,
@@ -224,9 +167,7 @@ export function useAdminUsers() {
 
   return {
     ...query,
-    data: query.data || [],
-    isFetchingBalance,
-    totalCount: totalCount || (query.data ? query.data.length : 0),
+    data: query.data?.users ?? emptyUsers,
+    isPartial: query.data?.partial ?? false,
   };
 }
-

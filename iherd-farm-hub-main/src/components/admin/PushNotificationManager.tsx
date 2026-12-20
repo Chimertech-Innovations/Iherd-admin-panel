@@ -62,6 +62,7 @@ const HISTORY_FILTERS: Array<"All" | NotificationStatus> = [
   "Scheduled",
   "Sent",
   "Partially Failed",
+  "unconfirmed",
   "Failed",
   "Cancelled",
 ];
@@ -184,6 +185,7 @@ function statusClass(status: NotificationStatus): string {
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-700";
     case "Scheduled":
       return "border-blue-500/30 bg-blue-500/10 text-blue-700";
+    case "unconfirmed":
     case "Processing":
       return "border-amber-500/30 bg-amber-500/10 text-amber-700";
     case "Partially Failed":
@@ -375,10 +377,20 @@ export function PushNotificationManager() {
           throw new Error("Choose the schedule date, time, and time zone.");
         }
       }
+      if (
+        allUsers &&
+        !window.confirm(
+          deliveryType === "scheduled"
+            ? `Schedule this notification for all active registered devices on ${scheduleDate} at ${scheduleTime} ${timeZone}?`
+            : "Send this notification to all active registered devices now?",
+        )
+      )
+        return;
       const imageUrl = imageFile ? await uploadPushNotificationImage(imageFile) : null;
       const common = {
         title,
         message,
+        confirmedProductionSend: allUsers,
         audience: { all: allUsers, roles: allUsers ? [] : roles },
         translations: Object.fromEntries(
           Object.entries(translations).filter(
@@ -408,13 +420,15 @@ export function PushNotificationManager() {
         ...common,
         deliveryType: "immediate",
       });
-      const result = await sendPushNotification(record.id);
+      const result = await sendPushNotification(record.id, allUsers);
       await queryClient.invalidateQueries({ queryKey: ["push-notifications"] });
 
       if (result.status === "Sent") {
         toast.success(
           `FCM accepted ${result.acceptedCount} of ${result.targetCount} sends. This does not confirm device display or reading.`,
         );
+      } else if (result.status === "unconfirmed") {
+        toast.warning("FCM acceptance is uncertain. Review the batch results before resending.");
       } else if (result.status === "Partially Failed") {
         toast.error(
           `Partially failed: FCM accepted ${result.acceptedCount}; ${result.failedCount} failed.`,
@@ -549,7 +563,9 @@ export function PushNotificationManager() {
                       if (checked === true) setRoles([]);
                     }}
                   />
-                  <span className="font-medium">All users (Farmer, Veterinarian, and Seller)</span>
+                  <span className="font-medium">
+                    All active registered devices (Farmer, Veterinarian, and Seller)
+                  </span>
                 </label>
               </div>
             </section>

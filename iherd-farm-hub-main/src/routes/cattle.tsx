@@ -1,3 +1,4 @@
+import { CardLoader } from "@/components/ui/card";
 import { useState, useEffect, useMemo } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { getApiBaseUrlSync, fastFetchBackend } from "@/lib/apiClient";
@@ -562,7 +563,7 @@ function CattleDetailsPage() {
                 cattleTopicFilter === "all" ? "bg-primary text-primary-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
               )}
             >
-              All ({countSourcesLoading ? "…" : allCattle.length})
+              All ({isLoading ? <CardLoader compact /> : allCattle.length})
             </Button>
             <Button
               type="button"
@@ -579,7 +580,7 @@ function CattleDetailsPage() {
             >
               <span>🏷️ Marketplace</span>
               <Badge variant="outline" className={cn("text-[10px] px-1.5 py-0 h-4 rounded-md font-mono", cattleTopicFilter === "marketplace" ? "bg-indigo-700 text-white border-transparent" : "")}>
-                {countSourcesLoading ? "…" : marketplaceCattlesCount}
+                {marketplaceLoading ? <CardLoader compact /> : marketplaceCattlesCount}
               </Badge>
             </Button>
           </div>
@@ -658,7 +659,7 @@ function CattleDetailsPage() {
         statusKey="statusFilter"
         isLoading={isLoading}
         kpis={[
-          { label: "Total Cattle Registered", value: countSourcesLoading ? "…" : totalCattleCount.toLocaleString() },
+          { label: "Total Cattle Registered", value: totalCattleCount.toLocaleString() },
           { label: "High Yield Cattle (>12L)", value: isLoading ? "…" : highYieldCattleCount.toLocaleString() },
           { label: "Insured Livestock", value: isLoading ? "…" : insuredCount.toLocaleString() },
           { label: "Registered Owners", value: isLoading ? "…" : uniqueOwnersCount.toLocaleString() },

@@ -293,10 +293,10 @@ function Reports() {
 
   // Client hooks
   const { data: allUsers = [], isLoading: usersLoading } = useAdminUsers();
-  const { data: firestoreUsers = [] } = useFirebaseCollection<any>("users");
-  const { data: groupFarms = [] } = useFirebaseCollectionGroup<any>("farms");
-  const { data: clientCattle = [] } = useFirebaseCollection<any>("cattle_details");
-  const { data: clientOrders = [] } = useFirebaseCollection<any>("ProductOrders");
+  const { data: firestoreUsers = [], isLoading: firestoreUsersLoading } = useFirebaseCollection<any>("users");
+  const { data: groupFarms = [], isLoading: groupFarmsLoading } = useFirebaseCollectionGroup<any>("farms");
+  const { data: clientCattle = [], isLoading: clientCattleLoading } = useFirebaseCollection<any>("cattle_details");
+  const { data: clientOrders = [], isLoading: clientOrdersLoading } = useFirebaseCollection<any>("ProductOrders");
 
   // Fetch backend endpoints for maximum data accuracy
   useEffect(() => {
@@ -816,6 +816,11 @@ function Reports() {
     fontSize: 12,
   };
 
+  const livestockLoading = mergedCattle.length === 0 && (backendLoading || clientCattleLoading);
+  const salesLoading = mergedOrders.length === 0 && (backendLoading || clientOrdersLoading);
+  const farmsLoading = mergedFarms.length === 0 && (backendLoading || groupFarmsLoading);
+  const peopleLoading = usersLoading || firestoreUsersLoading || farmsLoading || livestockLoading;
+  const regionLoading = usersLoading || farmsLoading || livestockLoading || salesLoading;
   const totalRegionalUnits = useMemo(() => regionData.reduce((s, r) => s + r.v, 0), [regionData]);
 
   return (
@@ -833,9 +838,6 @@ function Reports() {
           </Button>
         }
       />
-      {backendLoading && (
-        <p role="status" className="text-sm text-muted-foreground">Loading supplementary analytics…</p>
-      )}
       {backendError && (
         <div className="rounded-xl border border-destructive/30 bg-destructive/5 p-4">
           <DataLoadError error={backendError} onRetry={() => setBackendRetry((retry) => retry + 1)} />
@@ -909,7 +911,7 @@ function Reports() {
       {/* Visual Analytics 3-Column Grid */}
       <div className="grid gap-4 lg:grid-cols-3">
         {/* User Role Distribution Pie Chart */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={peopleLoading} loadingLabel="Loading user distribution" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -967,7 +969,7 @@ function Reports() {
         </Card>
 
         {/* Growth Trend Multi-Line Chart */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={peopleLoading} loadingLabel="Loading platform growth" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -1020,7 +1022,7 @@ function Reports() {
         </Card>
 
         {/* Real Geographic Reach Bar Chart */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={regionLoading} loadingLabel="Loading geographic reach" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -1054,7 +1056,7 @@ function Reports() {
       {/* Expanded Real Data Section: Livestock Breed & Marketplace Revenue Analytics */}
       <div className="grid gap-4 md:grid-cols-2">
         {/* Livestock Species & Breed Distribution */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={livestockLoading} loadingLabel="Loading livestock distribution" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
@@ -1105,7 +1107,7 @@ function Reports() {
         </Card>
 
         {/* Marketplace Orders & Revenue Financial Audit */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={salesLoading} loadingLabel="Loading marketplace sales" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
@@ -1158,7 +1160,7 @@ function Reports() {
       </div>
 
       {/* State Location Density Breakdown Grid */}
-      <Card className="p-6 rounded-3xl border shadow-sm">
+      <Card loading={regionLoading} loadingLabel="Loading location density" className="p-6 rounded-3xl border shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2">
             <Globe2 className="h-5 w-5 text-primary" />
@@ -1192,7 +1194,7 @@ function Reports() {
       </Card>
 
       {/* Exportable Platform Datasets Card */}
-      <Card className="p-6 rounded-3xl border shadow-sm">
+      <Card loading={peopleLoading || salesLoading} loadingLabel="Loading exportable datasets" className="p-6 rounded-3xl border shadow-sm">
         <div className="flex items-center justify-between mb-4">
           <div>
             <h3 className="font-bold text-base text-foreground">Exportable Platform Datasets</h3>

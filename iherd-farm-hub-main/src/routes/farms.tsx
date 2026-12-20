@@ -397,25 +397,25 @@ function FarmsPage() {
         stats={[
           {
             label: "Total Registered Farms",
-            value: countSourcesLoading ? "…" : String(totalFarmsCount),
+            value: String(totalFarmsCount),
             change: `${activeFarmsCount} active locations`,
             up: true,
           },
           {
             label: "Registered Farmers",
-            value: countSourcesLoading ? "…" : String(uniqueOwnersCount),
+            value: String(uniqueOwnersCount),
             change: "Farm owners registered",
             up: true,
           },
           {
             label: "Equipped Facilities",
-            value: countSourcesLoading ? "…" : String(equippedFacilitiesCount),
+            value: String(equippedFacilitiesCount),
             change: "With modern tools",
             up: true,
           },
           {
             label: "Operational Farms",
-            value: countSourcesLoading ? "…" : String(activeFarmsCount),
+            value: String(activeFarmsCount),
             change: "Registered facilities",
             up: true,
           },

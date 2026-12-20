@@ -774,6 +774,10 @@ export function useVerifiedDirectory() {
     authLoading;
 
   return {
+    authUsers,
+    firestoreUsers,
+    isFetching: sourceQueries.some((query) => query.isFetching),
+    isPartial: authUsersQuery.isPartial,
     farmers,
     sellers,
     vets,

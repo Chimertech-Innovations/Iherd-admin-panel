@@ -1,8 +1,6 @@
 import { useMemo } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { DataPage } from "@/components/admin/DataPage";
-import { useFirebaseCollection } from "../hooks/useFirebaseData";
-import { useAdminUsers } from "../hooks/useAdminUsers";
 import { useVerifiedDirectory } from "../hooks/useVerifiedDirectory";
 import { Phone, Mail, MapPin, Building, Store, Stethoscope, ExternalLink } from "lucide-react";
 
@@ -20,14 +18,11 @@ function isSimilarUid(a?: string, b?: string) {
 }
 
 function UsersPage() {
-  // 1. Fetch authenticated users from backend server with progressive loading
-  const { data: authUsers = [], isLoading: authLoading, isFetchingBalance } = useAdminUsers();
-
-  // 2. Fetch users collection from Firestore to merge live roles & profiles
-  const { data: firestoreUsers = [], isLoading: firestoreLoading } = useFirebaseCollection<any>("users");
-
-  // 3. Single Canonical Source of Truth for verified directories
   const {
+    authUsers,
+    firestoreUsers,
+    isFetching,
+    isPartial,
     farmers,
     sellers,
     vets,
@@ -40,7 +35,6 @@ function UsersPage() {
     farmerCount,
     sellerCount,
     vetCount,
-    isLoading: dirLoading,
     error: directoryError,
     refetch: refetchDirectory,
   } = useVerifiedDirectory();
@@ -50,9 +44,11 @@ function UsersPage() {
     const userMap = new Map<string, any>();
 
     // Build fast O(1) lookup of Auth users by 10-digit phone
+    const authUids = new Set<string>();
     const authByPhone = new Map<string, string>();
     authUsers.forEach((au: any) => {
       const uid = au.uid || au.id;
+      if (uid) authUids.add(uid);
       const cleanP = (au.phoneNumber || au.phone || "").replace(/\D/g, "").slice(-10);
       if (cleanP && !authByPhone.has(cleanP)) {
         authByPhone.set(cleanP, uid);
@@ -65,7 +61,7 @@ function UsersPage() {
     const farmerPhoneToUid = new Map<string, string>();
     farmers.forEach((f) => {
       const cleanP = (f.phone || f.phoneNumber || "").replace(/\D/g, "").slice(-10);
-      const exactAuth = authUsers.find((au: any) => (au.uid || au.id) === f.uid);
+      const exactAuth = authUids.has(f.uid);
       if (exactAuth) {
         canonicalFarmerUids.add(f.uid);
         if (cleanP) farmerPhoneToUid.set(cleanP, f.uid);
@@ -82,7 +78,7 @@ function UsersPage() {
     const sellerPhoneToUid = new Map<string, string>();
     sellers.forEach((s) => {
       const cleanP = (s.phone || s.phoneNumber || "").replace(/\D/g, "").slice(-10);
-      const exactAuth = authUsers.find((au: any) => (au.uid || au.id) === s.uid);
+      const exactAuth = authUids.has(s.uid);
       if (exactAuth) {
         canonicalSellerUids.add(s.uid);
         if (cleanP) sellerPhoneToUid.set(cleanP, s.uid);
@@ -99,7 +95,7 @@ function UsersPage() {
     const vetPhoneToUid = new Map<string, string>();
     vets.forEach((v) => {
       const cleanP = (v.phone || v.phoneNumber || "").replace(/\D/g, "").slice(-10);
-      const exactAuth = authUsers.find((au: any) => (au.uid || au.id) === v.uid);
+      const exactAuth = authUids.has(v.uid);
       if (exactAuth) {
         canonicalVetUids.add(v.uid);
         if (cleanP) vetPhoneToUid.set(cleanP, v.uid);
@@ -428,7 +424,8 @@ function UsersPage() {
     });
   }, [authUsers, firestoreUsers, farmers, sellers, vets, farmerMap, farmerMapByPhone, sellerMap, sellerMapByPhone, vetMap, vetMapByPhone]);
 
-  const isLoading = (authLoading || firestoreLoading || dirLoading) && mergedUsers.length === 0;
+  const isLoading = isFetching && mergedUsers.length === 0;
+  const incomplete = isPartial || Boolean(directoryError);
 
   const totalUsers = mergedUsers.length;
 
@@ -438,9 +435,12 @@ function UsersPage() {
         title="User Accounts Directory"
         description="All registered Firebase Authentication users, verified farmer roles, store profiles, and contact details."
         isLoading={isLoading}
-        error={directoryError}
+        error={directoryError ?? (isPartial && !isFetching
+          ? new Error("Only a preview is available. Retry to load the complete account list.")
+          : undefined)}
         onRetry={() => { void refetchDirectory(); }}
-        isFetchingBalance={isFetchingBalance}
+        loadingAccounts={isFetching}
+        incomplete={incomplete}
         filters={["Farmer", "Seller", "Veterinarian", "User"]}
         statusKey="role"
         searchPlaceholder="Search by name, phone, UID, email, location..."

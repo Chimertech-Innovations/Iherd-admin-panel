@@ -1,3 +1,4 @@
+import { CardLoader } from "@/components/ui/card";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -22,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -45,6 +47,7 @@ import {
   CampaignVariant,
   CreateCampaignInput,
   MessagingCampaign,
+  NotificationAuthNetworkError,
   cancelCampaign,
   createCampaign,
   deleteCampaign,
@@ -56,13 +59,18 @@ import {
   sendCampaignTest,
   uploadPushNotificationImage,
 } from "@/lib/pushNotificationApi";
-import { environmentLabel, isProductionProject, projectId } from "@/lib/firebase";
+import { isProductionProject, projectId } from "@/lib/firebase";
 
 type MessagingTab = "campaigns" | "reports";
 type CampaignTargetType = "segment" | "topic";
 type DeliveryChoice = "now" | "scheduled";
+function testMessageBody(body: string, code?: string) {
+  const message = code ? `[${code}] ${body.trim()}` : body.trim();
+  return message.length <= 3000 ? message : null;
+}
 type CampaignAction = "publish" | "schedule" | "draft";
-type CampaignCopy = Record<"en" | "hi" | "ta", CampaignVariant>;
+type CopyLanguage = Exclude<CampaignLanguage, "all">;
+type CampaignCopy = Record<CopyLanguage, CampaignVariant>;
 type CustomDataRow = { key: string; value: string };
 
 const LANGUAGE_OPTIONS: Array<{
@@ -72,6 +80,10 @@ const LANGUAGE_OPTIONS: Array<{
   { code: "en", label: "English" },
   { code: "hi", label: "Hindi" },
   { code: "ta", label: "Tamil" },
+  { code: "id", label: "Indonesian" },
+  { code: "kn", label: "Kannada" },
+  { code: "pa", label: "Punjabi" },
+  { code: "mr", label: "Marathi" },
 ];
 
 const STATUS_OPTIONS: Array<CampaignStatus | "All"> = [
@@ -79,16 +91,18 @@ const STATUS_OPTIONS: Array<CampaignStatus | "All"> = [
   "Draft",
   "Scheduled",
   "Sending",
+  "Unconfirmed",
   "Completed",
   "Failed",
   "Cancelled",
 ];
 
-const EMPTY_COPIES: CampaignCopy = {
-  en: { language: "en", title: "", message: "", imageUrl: "" },
-  hi: { language: "hi", title: "", message: "", imageUrl: "" },
-  ta: { language: "ta", title: "", message: "", imageUrl: "" },
-};
+const EMPTY_COPIES = Object.fromEntries(
+  LANGUAGE_OPTIONS.map(({ code }) => [
+    code,
+    { language: code, title: "", message: "", imageUrl: "" },
+  ]),
+) as CampaignCopy;
 
 function isHttpImageUrl(value: string): boolean {
   try {
@@ -112,6 +126,7 @@ function getCampaignStatus(status: string): CampaignStatus {
   if (status === "Sent" || status === "sent") return "Completed";
   if (status === "Processing" || status === "sending") return "Sending";
   if (status === "Partially Failed" || status === "failed") return "Failed";
+  if (status === "unconfirmed") return "Unconfirmed";
   if (status === "draft") return "Draft";
   if (status === "scheduled") return "Scheduled";
   if (status === "cancelled") return "Cancelled";
@@ -125,6 +140,7 @@ function statusStyle(status: CampaignStatus): string {
       return "border-green-200 bg-green-50 text-green-700";
     case "Scheduled":
       return "border-blue-200 bg-blue-50 text-blue-700";
+    case "Unconfirmed":
     case "Sending":
       return "border-amber-200 bg-amber-50 text-amber-700";
     case "Failed":
@@ -225,27 +241,28 @@ function scheduledIndiaTimeToIso(date: string, time: string): string {
 function targetLabel(campaign: MessagingCampaign): string {
   if (campaign.targetType === "topic") return campaign.targetTopic || "Topic";
   if (campaign.targetTopic === "all_users") return "All users";
-  const language = campaign.targetTopic?.replace("all_users_", "").toUpperCase();
-  return language && language !== campaign.targetTopic ? `All users · ${language}` : "All users";
+  const match = LANGUAGE_OPTIONS.find(({ code }) => campaign.targetTopic === `all_users_${code}`);
+  return match ? `All users · ${match.label}` : "Unknown audience";
 }
 
 function formatCount(value?: number | null, estimated = false): string {
   if (value == null) return "—";
-  const formatted = value < 1000 ? "<1000" : value.toLocaleString();
+  const formatted = value.toLocaleString();
   return estimated ? `${formatted} est.` : formatted;
 }
 
 function campaignStart(campaign: MessagingCampaign): string | null {
-  return getCampaignStatus(campaign.status) === "Scheduled"
-    ? campaign.scheduledAt || null
-    : campaign.sentAt || null;
+  return campaign.scheduledAt || campaign.sentAt || null;
+}
+
+function campaignEnd(campaign: MessagingCampaign) {
+  return campaign.cancelledAt || campaign.completedAt || campaign.sentAt || null;
 }
 
 function getInitialCopies(title: string, message: string, imageUrl: string): CampaignCopy {
   return {
+    ...EMPTY_COPIES,
     en: { language: "en", title, message, imageUrl },
-    hi: { ...EMPTY_COPIES.hi },
-    ta: { ...EMPTY_COPIES.ta },
   };
 }
 
@@ -258,6 +275,8 @@ function ErrorMessage({ children }: { children: string }) {
 }
 
 export function MessagingCampaigns() {
+  const submission = useRef<string | null>(null);
+  const resendIds = useRef(new Map<string, string>());
   const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<MessagingTab>("campaigns");
   const [search, setSearch] = useState("");
@@ -286,7 +305,7 @@ export function MessagingCampaigns() {
   const [notificationName, setNotificationName] = useState("");
   const [imageUrl, setImageUrl] = useState("");
   const [imageFile, setImageFile] = useState<File | null>(null);
-  const [copyImageFiles, setCopyImageFiles] = useState<Record<"en" | "hi" | "ta", File | null>>({
+  const [copyImageFiles, setCopyImageFiles] = useState<Partial<Record<CopyLanguage, File | null>>>({
     en: null,
     hi: null,
     ta: null,
@@ -322,29 +341,35 @@ export function MessagingCampaigns() {
     }),
     [search, statusFilter, targetFilter, fromFilter, toFilter, sort, page],
   );
-  const {
-    data: campaignPage,
-    isLoading: campaignsLoading,
-    isError: campaignsError,
-    error: campaignsErrorValue,
-  } = useQuery({
-    queryKey: ["campaigns", filters],
+  const { user } = useAuth();
+  const campaignQuery = useQuery({
+    queryKey: ["campaigns", user?.uid, filters],
+    enabled: activeTab === "campaigns",
+    meta: { silentRefresh: true, inlineError: true },
     queryFn: () => listCampaigns(filters),
     refetchInterval: 5000,
     refetchOnWindowFocus: true,
   });
-  const { data: report, isLoading: reportLoading } = useQuery({
-    queryKey: ["campaign-report"],
+  const reportQuery = useQuery({
+    queryKey: ["campaign-report", user?.uid],
+    enabled: activeTab === "reports",
+    meta: { silentRefresh: true, inlineError: true },
     queryFn: getCampaignReport,
-    refetchInterval: 5000,
+    refetchInterval: 60000,
     refetchOnWindowFocus: true,
   });
+  const { data: campaignPage, isLoading: campaignsLoading } = campaignQuery;
+  const { data: report, isLoading: reportLoading } = reportQuery;
+  const activeQuery = activeTab === "campaigns" ? campaignQuery : reportQuery;
+  const showCached =
+    activeQuery.error instanceof NotificationAuthNetworkError && activeQuery.data !== undefined;
   const {
     data: detail,
     isLoading: detailLoading,
     error: detailError,
   } = useQuery({
-    queryKey: ["campaign-detail", detailId],
+    queryKey: ["campaign-detail", user?.uid, detailId],
+    meta: { silentRefresh: true },
     queryFn: () => getCampaign(detailId as string),
     enabled: Boolean(detailId),
     refetchInterval: detailId ? 5000 : false,
@@ -357,7 +382,22 @@ export function MessagingCampaigns() {
   const previewMessage = copiesInOtherLanguages ? copies[copyTab].message : message;
   const previewImage = copiesInOtherLanguages ? copies[copyTab].imageUrl : imageUrl;
   const previewImageFile = copiesInOtherLanguages ? copyImageFiles[copyTab] : imageFile;
-  const allUsersTarget = targetType === "segment";
+  const includedCopies = LANGUAGE_OPTIONS.filter(
+    ({ code }) =>
+      ["en", "hi", "ta"].includes(code) ||
+      copies[code].title.trim() ||
+      copies[code].message.trim() ||
+      copies[code].imageUrl?.trim() ||
+      copyImageFiles[code],
+  );
+  const audienceDescription =
+    targetType === "topic"
+      ? `topic "${topic.trim()}"${copiesInOtherLanguages ? ` (${includedCopies.length} copies to the same topic)` : ""}`
+      : copiesInOtherLanguages
+        ? `${includedCopies.map((c) => c.label).join(", ")} subscribers (one copy per language)`
+        : language === "all"
+          ? "all subscribed devices (all_users)"
+          : `all subscribers to all_users_${language}`;
 
   const invalidateCampaignData = async () => {
     await Promise.all([
@@ -367,6 +407,7 @@ export function MessagingCampaigns() {
   };
 
   const resetComposer = () => {
+    submission.current = null;
     setComposerStep(0);
     setEditingGroupId(null);
     setFieldErrors({});
@@ -427,8 +468,17 @@ export function MessagingCampaigns() {
       setMessage(selected.message || "");
       setNotificationName(selected.notificationName || "");
       setImageUrl(selected.imageUrl || "");
-      setTargetType(selected.targetType || "segment");
-      setLanguage(selected.language || "all");
+      const segment = selected.targetType === "segment";
+      const locale = LANGUAGE_OPTIONS.find(
+        ({ code }) => selected.targetTopic === `all_users_${code}`,
+      );
+      if (segment && !isMultiLanguage && selected.targetTopic !== "all_users" && !locale) {
+        throw new Error(
+          "This campaign's audience could not be verified. Select an explicit audience in a new campaign.",
+        );
+      }
+      setTargetType(segment ? "segment" : "topic");
+      setLanguage(segment ? (locale?.code ?? "all") : selected.language);
       setTopic(selected.targetType === "topic" ? selected.targetTopic || "" : "");
       setDeliveryChoice(
         getCampaignStatus(selected.status) === "Scheduled" || selected.deliveryType === "scheduled"
@@ -511,14 +561,14 @@ export function MessagingCampaigns() {
     setTitle(copies.en.title);
     setMessage(copies.en.message);
     setImageUrl(copies.en.imageUrl || "");
-    setImageFile(copyImageFiles.en);
+    setImageFile(copyImageFiles.en ?? null);
     setCopiesInOtherLanguages(false);
   };
 
   const uploadImages = async () => {
     if (copiesInOtherLanguages) {
       const entries = await Promise.all(
-        LANGUAGE_OPTIONS.map(async ({ code }) => {
+        includedCopies.map(async ({ code }) => {
           const imageFile = copyImageFiles[code];
           return {
             language: code,
@@ -539,13 +589,18 @@ export function MessagingCampaigns() {
     };
   };
 
-  const requestTestMessage = async () => {
+  const requestTestMessage = async (code?: string) => {
     const testTitle = copiesInOtherLanguages ? selectedCopy.title : title;
     const testBody = copiesInOtherLanguages ? selectedCopy.message : message;
     const testImage = copiesInOtherLanguages ? selectedCopy.imageUrl : imageUrl;
     if (!testToken.trim() || !testTitle.trim() || !testBody.trim()) {
       toast.error("Enter a test FCM token, title, and message first.");
       return;
+    }
+    const testMessage = testMessageBody(testBody, code);
+    if (!testMessage) {
+      toast.error("Shorten the message to 2,991 characters to include a test code.");
+      return false;
     }
     setTestBusy(true);
     try {
@@ -556,17 +611,21 @@ export function MessagingCampaigns() {
       const result = await sendCampaignTest({
         token: testToken.trim(),
         title: testTitle.trim(),
-        message: testBody.trim(),
+        message: testMessage,
         imageUrl: uploadedImage,
         channelId,
         soundEnabled,
         customData: customData.filter((row) => row.key.trim()),
       });
+      if (result.successCount !== 1 || result.failureCount !== 0) {
+        throw new Error(result.error || "FCM did not confirm acceptance.");
+      }
       toast.success(
         result.messageId
           ? `FCM accepted the test message (${result.messageId}).`
           : "FCM accepted the test message.",
       );
+      return true;
     } catch (requestError) {
       toast.error(requestError instanceof Error ? requestError.message : "The test send failed.");
     } finally {
@@ -578,7 +637,7 @@ export function MessagingCampaigns() {
     setFieldErrors({});
     if (currentStep === 0) {
       if (copiesInOtherLanguages) {
-        const missing = LANGUAGE_OPTIONS.find(
+        const missing = includedCopies.find(
           ({ code }) => !copies[code].title.trim() || !copies[code].message.trim(),
         );
         if (missing) {
@@ -614,6 +673,10 @@ export function MessagingCampaigns() {
         toast.error("Every notification image URL must use HTTP or HTTPS.");
         return false;
       }
+    }
+    if (currentStep === 1 && targetType === "topic" && copiesInOtherLanguages) {
+      toast.error("Choose a user segment for language copies.");
+      return false;
     }
     if (currentStep === 1 && targetType === "topic" && !topic.trim()) {
       setFieldErrors({ Topic: "Enter an FCM topic name." });
@@ -687,6 +750,7 @@ export function MessagingCampaigns() {
         }
       }
       const input: CreateCampaignInput = {
+        requestId: (submission.current ??= crypto.randomUUID()),
         action,
         groupId: editingGroupId || undefined,
         deliveryType: deliveryChoice === "scheduled" ? "scheduled" : "immediate",
@@ -719,6 +783,10 @@ export function MessagingCampaigns() {
         toast.success("Campaign saved as a draft.");
       } else if (action === "schedule") {
         toast.success("Campaign scheduled.");
+      } else if (
+        result.campaigns.some((campaign) => getCampaignStatus(campaign.status) === "Unconfirmed")
+      ) {
+        toast.warning("FCM acceptance is unconfirmed. Review campaign details before resending.");
       } else if (failedCount) {
         toast.error(`${failedCount} campaign copy/copies failed. Review campaign details.`);
       } else {
@@ -756,53 +824,47 @@ export function MessagingCampaigns() {
   };
 
   const requestPublish = (action: "publish" | "schedule") => {
-    if (isProductionProject && allUsersTarget) {
-      setPendingConfirmation({ kind: "publish", action });
-    } else {
-      void saveCampaign(action, false);
-    }
+    setPendingConfirmation({ kind: "publish", action });
+  };
+
+  const handleSendAgain = (campaign: MessagingCampaign) => {
+    setPendingConfirmation({ kind: "send-again", campaign });
   };
 
   const confirmPendingAction = async () => {
     const action = pendingConfirmation;
+    if (!action || busy) return;
     setPendingConfirmation(null);
-    if (!action) return;
-    setBusy(true);
-    try {
-      if (action.kind === "publish") {
-        await saveCampaign(action.action, true);
-      } else if (action.kind === "send-again") {
-        await sendCampaignAgain(action.campaign.id, true);
-        toast.success("Campaign sent again.");
-        await invalidateCampaignData();
-      } else if (action.kind === "delete") {
-        await deleteCampaign(action.campaign.id);
-        toast.success("Campaign deleted.");
-        await invalidateCampaignData();
-      }
-    } catch (requestError) {
-      toast.error(
-        requestError instanceof Error ? requestError.message : "The campaign action failed.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSendAgain = async (campaign: MessagingCampaign) => {
-    const broadTarget =
-      campaign.targetType === "segment" && campaign.targetTopic.startsWith("all_users");
-    if (isProductionProject && broadTarget) {
-      setPendingConfirmation({ kind: "send-again", campaign });
+    if (action.kind === "publish") {
+      await saveCampaign(action.action, true);
       return;
     }
     setBusy(true);
     try {
-      await sendCampaignAgain(campaign.id, false);
-      toast.success("Campaign sent again.");
+      if (action.kind === "send-again") {
+        const id = action.campaign.id;
+        const requestId = resendIds.current.get(id) ?? crypto.randomUUID();
+        resendIds.current.set(id, requestId);
+        const copy = await sendCampaignAgain(id, true, requestId);
+        resendIds.current.delete(id);
+        if (
+          (copy.copyStatuses ?? [copy.status]).every(
+            (status) => getCampaignStatus(status) === "Completed",
+          )
+        ) {
+          toast.success("FCM accepted the resend.");
+        } else {
+          toast.warning("Check the new campaign details before resending.");
+        }
+      } else {
+        await deleteCampaign(action.campaign.id);
+        toast.success("Campaign deleted.");
+      }
       await invalidateCampaignData();
     } catch (requestError) {
-      toast.error(requestError instanceof Error ? requestError.message : "Could not send again.");
+      toast.error(
+        requestError instanceof Error ? requestError.message : "The campaign action failed.",
+      );
     } finally {
       setBusy(false);
     }
@@ -848,15 +910,7 @@ export function MessagingCampaigns() {
   };
 
   const renderCampaignTable = () => {
-    if (campaignsError) {
-      return (
-        <div className="p-12 text-center text-sm text-red-700">
-          {campaignsErrorValue instanceof Error
-            ? campaignsErrorValue.message
-            : "Could not load campaigns."}
-        </div>
-      );
-    }
+    if (campaignQuery.isError && !showCached) return null;
     if (campaignsLoading && !campaignPage) {
       return (
         <div className="space-y-3 p-5" aria-label="Loading campaigns">
@@ -887,8 +941,8 @@ export function MessagingCampaigns() {
             <thead className="border-y border-gray-200 bg-gray-50 text-[13px] font-semibold text-black">
               <tr>
                 <th className="px-5 py-3 font-semibold">Campaign</th>
-                <th className="px-4 py-3 font-semibold">Start</th>
-                <th className="px-4 py-3 font-semibold">End</th>
+                <th className="px-4 py-3 font-semibold">Start (IST)</th>
+                <th className="px-4 py-3 font-semibold">End (IST)</th>
                 <th className="px-4 py-3 font-semibold">Status</th>
                 <th className="px-4 py-3 font-semibold">Target</th>
                 <th className="px-4 py-3 font-semibold">
@@ -909,15 +963,13 @@ export function MessagingCampaigns() {
                     )}
                   </button>
                 </th>
-                <th className="px-4 py-3 text-right font-semibold">Sends / Impressions</th>
+                <th className="px-4 py-3 text-right font-semibold">FCM accepted</th>
                 <th className="px-3 py-3" />
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200 bg-white">
               {campaigns.map((campaign) => {
                 const status = getCampaignStatus(campaign.status);
-                const count = campaign.estimatedAudience ?? campaign.sendsCount;
-                const estimated = campaign.estimatedAudience != null;
                 return (
                   <tr
                     key={campaign.id}
@@ -956,7 +1008,9 @@ export function MessagingCampaigns() {
                     <td className="whitespace-nowrap px-4 py-4 text-sm text-gray-600">
                       {formatCampaignDate(campaignStart(campaign))}
                     </td>
-                    <td className="px-4 py-4 text-sm text-gray-600">-</td>
+                    <td className="whitespace-nowrap px-4 py-4 text-sm text-gray-600">
+                      {formatCampaignDate(campaignEnd(campaign))}
+                    </td>
                     <td className="px-4 py-4">
                       <span
                         className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-medium ${statusStyle(status)}`}
@@ -977,8 +1031,15 @@ export function MessagingCampaigns() {
                       {formatCampaignDate(campaign.updatedAt)}
                     </td>
                     <td className="px-4 py-4 text-right text-sm text-gray-600">
-                      <span>{formatCount(count, estimated)}</span>
-                      <span className="ml-1 text-gray-600">/ —</span>
+                      <span
+                        title={
+                          campaign.fcmMessageId
+                            ? "FCM accepted the topic request. Recipient count unavailable."
+                            : undefined
+                        }
+                      >
+                        {campaign.fcmMessageId ? "Topic request" : formatCount(campaign.sendsCount)}
+                      </span>
                     </td>
                     <td className="px-3 py-3">
                       <DropdownMenu>
@@ -1017,7 +1078,7 @@ export function MessagingCampaigns() {
                           <DropdownMenuItem onSelect={() => void handleDuplicate(campaign)}>
                             <Copy className="h-4 w-4" /> Duplicate
                           </DropdownMenuItem>
-                          {status !== "Draft" && status !== "Scheduled" && (
+                          {["Completed", "Failed", "Cancelled"].includes(status) && (
                             <DropdownMenuItem onSelect={() => void handleSendAgain(campaign)}>
                               <Send className="h-4 w-4" /> Send again
                             </DropdownMenuItem>
@@ -1077,7 +1138,7 @@ export function MessagingCampaigns() {
 
   return (
     <div
-      className="-m-4 min-h-[calc(100vh-4rem)] bg-white p-4 font-sans text-sm text-black md:-m-6 md:p-6 lg:-m-8 lg:p-8"
+      className="-mx-4 min-h-[calc(100vh-4rem)] bg-white px-4 pb-4 font-sans text-sm text-black md:-mx-6 md:px-6 lg:-mx-8 lg:px-8"
       style={{
         fontFamily:
           'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans Tamil", "Noto Sans Devanagari", sans-serif',
@@ -1107,6 +1168,24 @@ export function MessagingCampaigns() {
           </div>
         </header>
 
+        {activeQuery.isError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 p-4 text-red-900"
+          >
+            <div>
+              <p>{activeQuery.error.message}</p>
+              {showCached && <p>Showing the last successful update. Data may be outdated.</p>}
+            </div>
+            <Button
+              variant="outline"
+              disabled={activeQuery.isFetching}
+              onClick={() => void activeQuery.refetch()}
+            >
+              {activeQuery.isFetching ? "Retrying…" : "Retry"}
+            </Button>
+          </div>
+        )}
         {activeTab === "campaigns" ? (
           <section className="overflow-hidden rounded-md border border-gray-200 bg-white shadow-none">
             <div className="flex flex-wrap items-center gap-3 p-4">
@@ -1165,7 +1244,7 @@ export function MessagingCampaigns() {
             </div>
             {renderCampaignTable()}
           </section>
-        ) : (
+        ) : reportQuery.isError && !showCached ? null : (
           <CampaignReports
             report={report}
             isLoading={reportLoading}
@@ -1218,7 +1297,7 @@ export function MessagingCampaigns() {
               {composerStep > 0 && (
                 <div className="space-y-2">
                   {[
-                    `Notification · ${copiesInOtherLanguages ? "English, Hindi, Tamil copies" : title || "Untitled"}`,
+                    `Notification · ${copiesInOtherLanguages ? "Language copies" : title || "Untitled"}`,
                     `Target · ${targetType === "segment" ? "App = iHerd (android)" : `Topic ${topic || "—"}`}`,
                     `Scheduling · ${deliveryChoice === "now" ? "Send now" : `${scheduleDate} ${scheduleTime} India Time`}`,
                     `Additional options · ${channelId || "iherd_updates"} · Sound ${soundEnabled ? "enabled" : "disabled"}`,
@@ -1273,7 +1352,7 @@ export function MessagingCampaigns() {
                     onCopyTabChange={setCopyTab}
                     onCopyChange={updateCopy}
                     onTestTokenChange={setTestToken}
-                    onSendTest={() => void requestTestMessage()}
+                    onSendTest={requestTestMessage}
                   />
                 )}
                 {composerStep === 1 && (
@@ -1311,12 +1390,10 @@ export function MessagingCampaigns() {
                   <ReviewStep
                     title={copiesInOtherLanguages ? copies.en.title : title}
                     message={copiesInOtherLanguages ? copies.en.message : message}
-                    targetLabel={
-                      targetType === "segment" ? "App = iHerd (android)" : `Topic: ${topic || "—"}`
-                    }
+                    targetLabel={audienceDescription}
                     languageLabel={
                       copiesInOtherLanguages
-                        ? "English, Hindi, and Tamil (separate campaign rows)"
+                        ? "Separate campaign rows for the included languages"
                         : language.toUpperCase()
                     }
                     scheduleLabel={
@@ -1460,7 +1537,9 @@ export function MessagingCampaigns() {
             <DialogDescription className="text-gray-600">
               {pendingConfirmation?.kind === "delete"
                 ? "This permanently removes the campaign and its saved delivery results."
-                : `This action targets all users on Firebase project ${projectId}.`}
+                : pendingConfirmation?.kind === "send-again"
+                  ? `Send the entire campaign group again on ${projectId}? This includes all language copies. Selected target: ${targetLabel(pendingConfirmation.campaign)}.`
+                  : `${pendingConfirmation?.action === "schedule" ? "Schedule for " + scheduleDate + " " + scheduleTime + " IST" : "Send now"} to ${audienceDescription} on Firebase project ${projectId}?`}
             </DialogDescription>
           </DialogHeader>
           <div className="flex justify-end gap-2">
@@ -1562,7 +1641,7 @@ function NotificationStep({
   copiesInOtherLanguages: boolean;
   copies: CampaignCopy;
   copyTab: Exclude<CampaignLanguage, "all">;
-  copyImageFiles: Record<"en" | "hi" | "ta", File | null>;
+  copyImageFiles: Partial<Record<CopyLanguage, File | null>>;
   testToken: string;
   busy: boolean;
   testBusy: boolean;
@@ -1584,9 +1663,20 @@ function NotificationStep({
     value: string,
   ) => void;
   onTestTokenChange: (value: string) => void;
-  onSendTest: () => void;
+  onSendTest: (code?: string) => Promise<boolean | undefined>;
 }) {
   const copy = copies[copyTab];
+  const [includeCode, setIncludeCode] = useState(false);
+  const [expectedCode, setExpectedCode] = useState("");
+  const [enteredCode, setEnteredCode] = useState("");
+  const sendTest = async () => {
+    setExpectedCode("");
+    setEnteredCode("");
+    const code = includeCode
+      ? String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
+      : undefined;
+    if ((await onSendTest(code)) && code) setExpectedCode(code);
+  };
   return (
     <div className="space-y-4">
       <div>
@@ -1603,11 +1693,12 @@ function NotificationStep({
           onChange={(event) => onCopiesToggle(event.target.checked)}
           className="h-4 w-4 accent-blue-600"
         />
-        Create copies in other languages
+        Create copies in other languages (English, Hindi and Tamil required, other languages
+        optional)
       </label>
       {copiesInOtherLanguages ? (
         <>
-          <div className="flex gap-2 border-b border-gray-200">
+          <div className="flex flex-wrap gap-2 border-b border-gray-200">
             {LANGUAGE_OPTIONS.map(({ code, label }) => (
               <button
                 type="button"
@@ -1628,7 +1719,7 @@ function NotificationStep({
             title={copy.title}
             message={copy.message}
             imageUrl={copy.imageUrl || ""}
-            imageFile={copyImageFiles[copyTab]}
+            imageFile={copyImageFiles[copyTab] ?? null}
             imageInputRef={copyImageInputRef}
             disabled={busy}
             onTitleChange={(value) => onCopyChange(copyTab, "title", value)}
@@ -1689,7 +1780,10 @@ function NotificationStep({
           <Input
             value={testToken}
             disabled={testBusy}
-            onChange={(event) => onTestTokenChange(event.target.value)}
+            onChange={(event) => {
+              setExpectedCode("");
+              onTestTokenChange(event.target.value);
+            }}
             placeholder="Paste a single FCM registration token"
             className={`min-w-[220px] flex-1 ${LIGHT_INPUT}`}
           />
@@ -1697,7 +1791,7 @@ function NotificationStep({
             type="button"
             variant="outline"
             disabled={testBusy || busy}
-            onClick={onSendTest}
+            onClick={sendTest}
             className="border-gray-300 bg-white text-black hover:bg-gray-50"
           >
             {testBusy ? (
@@ -1708,6 +1802,42 @@ function NotificationStep({
             Send test message
           </Button>
         </div>
+        <label className="mt-3 flex items-center gap-2 text-sm text-gray-700">
+          <input
+            type="checkbox"
+            checked={includeCode}
+            disabled={testBusy}
+            onChange={(event) => {
+              setExpectedCode("");
+              setIncludeCode(event.target.checked);
+            }}
+          />
+          Add a six-digit code to this test only to check receipt on the phone
+        </label>
+        {expectedCode && (
+          <div className="mt-3 space-y-2 text-sm text-gray-700" role="status">
+            {enteredCode === expectedCode ? (
+              <p className="text-green-800">Code matched for the last test message.</p>
+            ) : (
+              <>
+                <label className="block">
+                  Enter the code from the latest notification on the test phone
+                  <Input
+                    className={`mt-1 max-w-40 ${LIGHT_INPUT}`}
+                    inputMode="numeric"
+                    autoComplete="off"
+                    maxLength={6}
+                    value={enteredCode}
+                    onChange={(event) => setEnteredCode(event.target.value.replace(/\D/g, ""))}
+                  />
+                </label>
+                {enteredCode.length === 6 && (
+                  <p className="text-red-700">Code mismatch. Check the latest notification.</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1835,6 +1965,7 @@ function TargetStep({
           <button
             type="button"
             key={target}
+            disabled={target === "topic" && copiesInOtherLanguages}
             onClick={() => onTargetTypeChange(target)}
             className={`flex-1 rounded-md px-3 py-2 text-sm font-medium ${
               targetType === target ? "bg-blue-50 text-blue-700" : "text-gray-600 hover:text-black"
@@ -1844,13 +1975,23 @@ function TargetStep({
           </button>
         ))}
       </div>
+      {copiesInOtherLanguages && (
+        <p className="text-xs text-gray-600">
+          Language copies require a user segment so each copy goes to a separate topic.
+        </p>
+      )}
       {targetType === "segment" ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
           <div className="flex items-center gap-3">
             <Smartphone className="h-5 w-5 text-blue-600" />
             <div>
-              <p className="text-sm font-medium text-black">App = iHerd (android)</p>
-              <p className="text-xs text-gray-600">Maps to the all_users FCM topic.</p>
+              <p className="text-sm font-medium text-black">
+                All users with a matching topic subscription
+              </p>
+              <p className="text-xs text-gray-600">
+                Reaches subscribed devices across roles. Account registration alone does not
+                subscribe a device.
+              </p>
             </div>
           </div>
         </div>
@@ -1868,7 +2009,7 @@ function TargetStep({
             className={LIGHT_INPUT}
           />
           <p className="mt-1 text-[10px] text-gray-600">
-            Use an existing topic subscribed to by the iHerd app.
+            Use an existing iHerd topic. Language metadata does not filter a custom topic.
           </p>
         </div>
       )}
@@ -1878,7 +2019,9 @@ function TargetStep({
         </label>
         {copiesInOtherLanguages ? (
           <div className="rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-600">
-            English, Hindi, and Tamil copies publish to their matching language topics.
+            {targetType === "topic"
+              ? "Each included copy goes to the same custom topic."
+              : "Each included copy goes to its matching language topic."}
           </div>
         ) : (
           <select
@@ -1887,10 +2030,15 @@ function TargetStep({
             onChange={(event) => onLanguageChange(event.target.value as CampaignLanguage)}
             className="h-10 w-full rounded-md border border-gray-300 bg-white px-3 text-sm text-black focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
-            <option value="all">All languages · all_users</option>
-            <option value="en">English · all_users_en</option>
-            <option value="hi">Hindi · all_users_hi</option>
-            <option value="ta">Tamil · all_users_ta</option>
+            <option value="all">
+              {targetType === "segment" ? "All languages · all_users" : "All languages"}
+            </option>
+            {LANGUAGE_OPTIONS.map(({ code, label }) => (
+              <option key={code} value={code}>
+                {label}
+                {targetType === "segment" ? ` · all_users_${code}` : ""}
+              </option>
+            ))}
           </select>
         )}
       </div>
@@ -2359,11 +2507,17 @@ function CampaignDetailPanel({ campaign }: { campaign: MessagingCampaign }) {
         />
         <DetailValue label="Language" value={campaign.language.toUpperCase()} />
         <DetailValue label="Group ID" value={campaign.groupId} />
-        <DetailValue label="Start" value={formatCampaignDate(campaignStart(campaign))} />
+        <DetailValue label="Start (IST)" value={formatCampaignDate(campaignStart(campaign))} />
+        <DetailValue label="End (IST)" value={formatCampaignDate(campaignEnd(campaign))} />
+        <DetailValue label="Analytics label" value={campaign.analyticsLabel || "—"} />
         <DetailValue label="Last updated" value={formatCampaignDate(campaign.updatedAt)} />
         <DetailValue
           label="Estimated audience"
-          value={formatCount(campaign.estimatedAudience, true)}
+          value={
+            campaign.estimatedAudience == null
+              ? "Unknown"
+              : formatCount(campaign.estimatedAudience, true)
+          }
         />
         <DetailValue
           label="Multicast sends accepted"
@@ -2395,8 +2549,8 @@ function CampaignDetailPanel({ campaign }: { campaign: MessagingCampaign }) {
       <div className="space-y-2">
         <h4 className="text-sm font-semibold text-black">Payload</h4>
         <p className="text-xs text-gray-600">
-          FCM does not expose topic delivery counts or impressions. Impressions are only available
-          if this Firebase project exports FCM data to BigQuery.
+          Completed means FCM accepted the request. Topic recipient counts and device delivery are
+          unavailable here. Use the analytics label in Firebase Reports when enabled.
         </p>
         <pre className="max-h-[420px] overflow-auto rounded-lg border border-gray-200 bg-gray-100 p-3 text-[11px] leading-5 text-gray-600">
           {JSON.stringify(payload, null, 2)}
@@ -2424,22 +2578,58 @@ function CampaignReports({
   isLoading: boolean;
   onOpenCampaigns: () => void;
 }) {
+  const registrations = report?.registrations;
   const cards = [
     ["Campaigns", report?.total ?? 0],
     ["Completed", report?.completed ?? 0],
     ["Scheduled", report?.scheduled ?? 0],
     ["Failed", report?.failed ?? 0],
-    ["FCM accepted sends", report?.sendsCount ?? 0],
-    ["Estimated audience", report?.estimatedAudience ?? 0],
+    ["Unconfirmed", report?.unconfirmed ?? 0],
+    ["Topic requests accepted", report?.acceptedTopics ?? 0],
+    ["Device tokens accepted", report?.sendsCount ?? 0],
   ] as const;
   return (
     <section className="space-y-5">
+      <div className="rounded-md border border-gray-200 bg-white p-5">
+        <h2 className="font-semibold">Active registered devices</h2>
+        <p className="mt-2 text-2xl font-semibold">
+          {isLoading ? <CardLoader /> : (registrations?.active.toLocaleString() ?? "Unknown")}
+        </p>
+        {registrations && (
+          <dl className="mt-4 grid gap-4 text-sm sm:grid-cols-2">
+            <div>
+              <dt className="font-medium">By role</dt>
+              {(["farmer", "seller", "veterinarian"] as const).map((role) => (
+                <dd key={role} className="mt-1 flex justify-between capitalize">
+                  <span>{role}</span>
+                  <span>{registrations.byRole[role]}</span>
+                </dd>
+              ))}
+            </div>
+            <div>
+              <dt className="font-medium">By preferred language</dt>
+              {[...LANGUAGE_OPTIONS, { code: "und" as const, label: "Unknown" }].map(
+                ({ code, label }) => (
+                  <dd key={code} className="mt-1 flex justify-between">
+                    <span>{label}</span>
+                    <span>{registrations.byLanguage[code]}</span>
+                  </dd>
+                ),
+              )}
+            </div>
+          </dl>
+        )}
+        <p className="mt-4 text-sm text-gray-600">
+          Topic audience unknown. Counts reflect unique active FCM tokens. A registration does not
+          establish a current subscription, permission or delivery.
+        </p>
+      </div>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {cards.map(([label, value]) => (
           <div key={label} className="rounded-md border border-gray-200 bg-white p-5">
             <p className="text-xs text-gray-600">{label}</p>
             <p className="mt-2 text-2xl font-semibold text-black">
-              {isLoading ? "…" : Number(value).toLocaleString()}
+              {isLoading ? <CardLoader /> : Number(value).toLocaleString()}
             </p>
           </div>
         ))}
@@ -2447,10 +2637,8 @@ function CampaignReports({
       <div className="rounded-md border border-gray-200 bg-white p-5">
         <h2 className="text-sm font-semibold text-black">Delivery reporting</h2>
         <p className="mt-2 max-w-3xl text-sm leading-6 text-gray-600">
-          FCM topic sends do not return recipient delivery counts. Audience figures are estimates
-          from matching documents in the backend&apos;s fcm_tokens collection. Token and multicast
-          sends report FCM accepted and failed counts. Impressions remain unavailable unless this
-          Firebase project exports FCM data to BigQuery.
+          Completed means FCM accepted the request. Phone receipt and impressions are unknown.
+          Unconfirmed means acceptance could not be established. Check the receipt before resending.
         </p>
         <Button
           type="button"

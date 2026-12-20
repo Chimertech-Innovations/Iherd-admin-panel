@@ -5,7 +5,14 @@ import { getApiBaseUrlSync } from "@/lib/apiClient";
 export type NotificationRole = "farmer" | "veterinarian" | "seller";
 export type NotificationLanguage = "en" | "ta" | "hi";
 export type NotificationStatus =
-  "Draft" | "Scheduled" | "Processing" | "Sent" | "Partially Failed" | "Failed" | "Cancelled";
+  | "Draft"
+  | "Scheduled"
+  | "Processing"
+  | "Sent"
+  | "Partially Failed"
+  | "Failed"
+  | "Cancelled"
+  | "unconfirmed";
 
 export interface NotificationTranslation {
   title: string;
@@ -69,6 +76,7 @@ export interface PushNotificationDetails {
 }
 
 export interface CreatePushNotificationInput {
+  confirmedProductionSend?: boolean;
   title: string;
   message: string;
   audience: { all: boolean; roles: NotificationRole[] };
@@ -96,10 +104,10 @@ export interface AdminSystemNotification {
   time?: string | null;
 }
 
-export type CampaignLanguage = "en" | "hi" | "ta" | "all";
+export type CampaignLanguage = NotificationLanguage | "id" | "kn" | "pa" | "mr" | "all";
 export type CampaignAction = "publish" | "schedule" | "draft";
 export type CampaignStatus =
-  "Draft" | "Scheduled" | "Sending" | "Completed" | "Failed" | "Cancelled";
+  "Draft" | "Scheduled" | "Sending" | "Unconfirmed" | "Completed" | "Failed" | "Cancelled";
 
 export interface CampaignVariant {
   language: Exclude<CampaignLanguage, "all">;
@@ -128,6 +136,9 @@ export interface MessagingCampaign {
   scheduledLocal?: string | null;
   timeZone?: string | null;
   sentAt?: string | null;
+  completedAt?: string | null;
+  analyticsLabel?: string | null;
+  copyStatuses?: string[];
   cancelledAt?: string | null;
   sendsCount?: number | null;
   successCount?: number | null;
@@ -171,6 +182,7 @@ export interface CampaignDetails {
 }
 
 export interface CreateCampaignInput {
+  requestId?: string;
   action: CampaignAction;
   groupId?: string;
   deliveryType?: "immediate" | "scheduled";
@@ -198,12 +210,30 @@ export interface CampaignReport {
   scheduled: number;
   sending: number;
   completed: number;
+  acceptedTopics: number;
+  unconfirmed: number;
   failed: number;
   cancelled: number;
   sendsCount: number;
-  estimatedAudience: number;
+  estimatedAudience: number | null;
+  registrations?: {
+    active: number;
+    byRole: Record<NotificationRole, number>;
+    byLanguage: Record<Exclude<CampaignLanguage, "all"> | "und", number>;
+  };
   failureCount: number;
 }
+
+export class NotificationAuthNetworkError extends Error {
+  constructor() {
+    super(
+      "Couldn’t reach Firebase to refresh your admin session. Check your connection and retry.",
+    );
+  }
+}
+
+// Share only an in-flight lookup for the same signed-in user. Never cache a token.
+const pendingTokens = new WeakMap<NonNullable<typeof auth.currentUser>, Promise<string>>();
 
 async function getAccessToken(): Promise<string | null> {
   if (supabase) {
@@ -212,9 +242,24 @@ async function getAccessToken(): Promise<string | null> {
     if (data.session?.access_token) return data.session.access_token;
   }
 
+  await auth.authStateReady();
   const firebaseUser = auth.currentUser;
-  if (firebaseUser) return firebaseUser.getIdToken();
-  return null;
+  if (!firebaseUser) return null;
+  let pending = pendingTokens.get(firebaseUser);
+  if (!pending) {
+    pending = firebaseUser.getIdToken().finally(() => pendingTokens.delete(firebaseUser));
+    pendingTokens.set(firebaseUser, pending);
+  }
+  try {
+    const token = await pending;
+    if (auth.currentUser !== firebaseUser) throw new Error("Admin session changed. Please retry.");
+    return token;
+  } catch (error) {
+    if ((error as { code?: string })?.code === "auth/network-request-failed") {
+      throw new NotificationAuthNetworkError();
+    }
+    throw error;
+  }
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -238,41 +283,53 @@ function canUseLocalDevBypass(baseUrl: string): boolean {
   }
 }
 
-function redactDevPayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactDevPayload);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, entry]) => [
-      key,
-      /token|base64|secret|authorization/i.test(key) ? "[redacted]" : redactDevPayload(entry),
-    ]),
-  );
-}
-
 export async function notificationApiRequest<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
   const baseUrl = getApiBaseUrlSync().replace(/\/$/, "");
+  // Bound polling reads including session lookup and response body consumption.
+  // Never time out a publish here: retrying an ambiguous write could send twice.
+  if (path.startsWith("/api/campaigns") && (options.method ?? "GET") === "GET") {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        performNotificationRequest<T>(baseUrl, path, {
+          ...options,
+          signal: options.signal
+            ? AbortSignal.any([options.signal, controller.signal])
+            : controller.signal,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("Campaign data request timed out. Please retry."));
+            controller.abort();
+          }, 20000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return performNotificationRequest<T>(baseUrl, path, options);
+}
+
+async function performNotificationRequest<T>(
+  baseUrl: string,
+  path: string,
+  options: RequestInit,
+): Promise<T> {
   const token = await getAccessToken();
   const allowLocalBypass = canUseLocalDevBypass(baseUrl);
   if (!token && !allowLocalBypass) {
     throw new Error("Your admin session has expired. Sign in again.");
   }
   const method = options.method || "GET";
-  let payload: unknown;
-  if (typeof options.body === "string") {
-    try {
-      payload = JSON.parse(options.body);
-    } catch {
-      payload = "[unparsed request body]";
-    }
-  }
   if (import.meta.env.DEV) {
     console.debug("[Notification API] Request", {
       method,
       path,
-      payload: redactDevPayload(payload),
     });
   }
   const response = await fetch(`${baseUrl}${path}`, {
@@ -291,7 +348,6 @@ export async function notificationApiRequest<T>(
       method,
       path,
       status: response.status,
-      body,
     });
   }
   if (!response.ok) {
@@ -341,7 +397,10 @@ export async function createPushNotification(
   return response.notification;
 }
 
-export async function sendPushNotification(notificationId: string): Promise<{
+export async function sendPushNotification(
+  notificationId: string,
+  confirmedProductionSend = false,
+): Promise<{
   success: boolean;
   status: NotificationStatus;
   targetCount: number;
@@ -351,7 +410,7 @@ export async function sendPushNotification(notificationId: string): Promise<{
 }> {
   return notificationApiRequest(
     `/api/admin/push-notifications/${encodeURIComponent(notificationId)}/send`,
-    { method: "POST", body: JSON.stringify({}) },
+    { method: "POST", body: JSON.stringify({ confirmedProductionSend }) },
   );
 }
 
@@ -438,6 +497,12 @@ export async function getCampaignReport(): Promise<CampaignReport> {
 export async function createCampaign(
   input: CreateCampaignInput,
 ): Promise<{ groupId: string; campaigns: MessagingCampaign[] }> {
+  if (input.action !== "draft" && input.createLanguageCopies && input.targetType === "topic") {
+    throw new Error("Choose a user segment for language copies.");
+  }
+  if (input.action !== "draft" && input.confirmedProductionSend !== true) {
+    throw new Error("Confirm the campaign audience before publishing or scheduling.");
+  }
   return notificationApiRequest("/api/campaigns", {
     method: "POST",
     body: JSON.stringify(input),
@@ -458,13 +523,15 @@ export async function duplicateCampaign(id: string): Promise<MessagingCampaign> 
 export async function sendCampaignAgain(
   id: string,
   confirmedProductionSend: boolean,
+  requestId?: string,
 ): Promise<MessagingCampaign> {
+  if (confirmedProductionSend !== true) throw new Error("Confirm the audience before resending.");
   const response = await notificationApiRequest<{
     success: boolean;
     campaign: MessagingCampaign;
   }>(`/api/campaigns/${encodeURIComponent(id)}/send`, {
     method: "POST",
-    body: JSON.stringify({ confirmedProductionSend }),
+    body: JSON.stringify({ confirmedProductionSend, requestId }),
   });
   return response.campaign;
 }

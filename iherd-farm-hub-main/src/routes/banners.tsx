@@ -2,7 +2,7 @@ import React, { useState, useMemo, useRef } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { processBannerImage, validateImageFile } from "@/lib/imageProcessor";
 import { getApiBaseUrlSync } from "@/lib/apiClient";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardLoader, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -938,7 +938,7 @@ function BannersPage() {
             <div>
               <div className="text-xs text-muted-foreground font-medium">Ads Banners</div>
               <div className="text-2xl font-black text-foreground mt-0.5">
-                {isLoading ? <span className="inline-block h-7 w-12 bg-muted/70 rounded-lg animate-pulse" /> : adsBanners.length}
+                {isLoading ? <CardLoader /> : adsBanners.length}
               </div>
               <div className="text-[10px] text-primary font-mono mt-0.5">/banners/ads_banners/items</div>
             </div>
@@ -958,7 +958,7 @@ function BannersPage() {
             <div>
               <div className="text-xs text-muted-foreground font-medium">Offer Banners</div>
               <div className="text-2xl font-black text-foreground mt-0.5">
-                {isLoading ? <span className="inline-block h-7 w-12 bg-muted/70 rounded-lg animate-pulse" /> : offerBanners.length}
+                {isLoading ? <CardLoader /> : offerBanners.length}
               </div>
               <div className="text-[10px] text-amber-600 font-mono mt-0.5">/banners/offer_banners/items</div>
             </div>
@@ -973,7 +973,7 @@ function BannersPage() {
             <div>
               <div className="text-xs text-muted-foreground font-medium">Published in App</div>
               <div className="text-2xl font-black text-primary mt-0.5">
-                {isLoading ? <span className="inline-block h-7 w-12 bg-muted/70 rounded-lg animate-pulse" /> : activeCount}
+                {isLoading ? <CardLoader /> : activeCount}
               </div>
               <div className="text-[10px] text-muted-foreground font-semibold mt-0.5">Carousel banners</div>
             </div>

@@ -7,7 +7,7 @@ async function processCampaignCandidates(candidates, {
   now = Date.now(),
   logger = console,
 }) {
-  const result = { found: candidates.length, sent: 0, failed: 0, errors: [] };
+  const result = { found: candidates.length, sent: 0, failed: 0, unconfirmed: 0, errors: [] };
 
   for (const candidate of candidates) {
     let claimResult;
@@ -31,7 +31,8 @@ async function processCampaignCandidates(candidates, {
 
     if (!claimResult || claimResult.type === "skipped") continue;
     if (claimResult.type === "missed" || claimResult.type === "stuck") {
-      result.failed += 1;
+      if (claimResult.type === "stuck") result.unconfirmed += 1;
+      else result.failed += 1;
       if (claimResult.errorMessage) {
         result.errors.push({ id: candidate.id, errorMessage: claimResult.errorMessage });
       }
@@ -56,7 +57,10 @@ async function processCampaignCandidates(candidates, {
     try {
       const delivery = await send(candidate, claimResult.data);
       if (delivery?.status === "sent" || delivery === true) result.sent += 1;
-      else {
+      else if (delivery?.status === "unconfirmed") {
+        result.unconfirmed += 1;
+        result.errors.push({ id: candidate.id, errorMessage: delivery.errorMessage });
+      } else {
         result.failed += 1;
         const errorMessage = String(
           delivery?.errorMessage || delivery?.lastError || "Campaign delivery failed.",
@@ -72,7 +76,8 @@ async function processCampaignCandidates(candidates, {
         }
       }
     } catch (error) {
-      result.failed += 1;
+      if (error.code === "RECEIPT_UNCONFIRMED") result.unconfirmed += 1;
+      else result.failed += 1;
       const errorMessage = String(error.message || "Campaign delivery failed");
       result.errors.push({ id: candidate.id, errorMessage });
       logger.error(`[CampaignScheduler] Delivery failed for ${candidate.id}:`, errorMessage);
@@ -102,7 +107,7 @@ function startCampaignScheduler({
     try {
       const result = await runDue();
       logger.info(
-        `[CampaignScheduler] ${reason}: found ${result.found} due docs; ids: ${(result.ids || []).join(", ") || "(none)"}; sent ${result.sent}, failed ${result.failed}.`,
+        `[CampaignScheduler] ${reason}: found ${result.found} due docs; ids: ${(result.ids || []).join(", ") || "(none)"}; sent ${result.sent}, failed ${result.failed}, unconfirmed ${result.unconfirmed || 0}.`,
       );
       for (const error of result.errors || []) {
         logger.error(`[CampaignScheduler] ${error.id || "Scheduler"}: ${error.errorMessage || error}`);
@@ -124,4 +129,19 @@ function startCampaignScheduler({
   return { task, startup, cronExpression };
 }
 
-module.exports = { processCampaignCandidates, startCampaignScheduler };
+// Protected projects never run startup catch-up or minute cron, even with
+// the legacy ALLOW_SCHEDULER_ON_PROD flag left over from an older deployment.
+function shouldStartCampaignScheduler(isProductionProject) {
+  return !isProductionProject;
+}
+
+// This permits the HTTP entry point only. Every call still requires a bearer secret.
+function allowsExternalDispatch(isProductionProject, env = process.env) {
+  return !isProductionProject ||
+    env.ALLOW_EXTERNAL_SCHEDULER_ON_PROD?.trim().toLowerCase() === "true";
+}
+
+module.exports = {
+  processCampaignCandidates, startCampaignScheduler, shouldStartCampaignScheduler,
+  allowsExternalDispatch,
+};

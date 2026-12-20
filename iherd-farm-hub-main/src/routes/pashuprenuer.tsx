@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -202,7 +202,7 @@ function PashuprenuerPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Total Courses</div>
-            <div className="text-xl font-bold text-foreground">{courses.length} Modules</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{courses.length} Modules</>}</div>
           </div>
         </Card>
 
@@ -212,7 +212,7 @@ function PashuprenuerPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Active in Mobile App</div>
-            <div className="text-xl font-bold text-foreground">{activeCount} Live</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{activeCount} Live</>}</div>
           </div>
         </Card>
 

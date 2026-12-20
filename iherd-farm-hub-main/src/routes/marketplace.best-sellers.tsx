@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -267,7 +267,7 @@ function BestSellersPage() {
             </div>
           </div>
           <div className="mt-2 text-2xl font-bold text-amber-600">
-            {productsLoading ? "…" : bestSellerProducts.length}
+            {productsLoading ? <CardLoader /> : bestSellerProducts.length}
           </div>
           <div className="text-xs text-muted-foreground mt-1">Highlighted in app store front</div>
         </Card>
@@ -279,7 +279,7 @@ function BestSellersPage() {
               <Package className="h-4 w-4" />
             </div>
           </div>
-          <div className="mt-2 text-2xl font-bold">{productsLoading ? "…" : allProducts.length}</div>
+          <div className="mt-2 text-2xl font-bold">{productsLoading ? <CardLoader /> : allProducts.length}</div>
           <div className="text-xs text-muted-foreground mt-1">Products in marketplace</div>
         </Card>
 

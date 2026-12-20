@@ -77,7 +77,7 @@ const {
   isProductionFirebaseProject,
   runLocalNotificationScheduler,
 } = require("./notificationApi");
-const { startCampaignScheduler } = require("./campaignScheduler");
+const { startCampaignScheduler, shouldStartCampaignScheduler } = require("./campaignScheduler");
 
 createNotificationApi(app);
 
@@ -5218,15 +5218,11 @@ const server = app.listen(PORT, "0.0.0.0", () => {
   } catch (error) {
     console.warn("[CampaignScheduler] Could not resolve active Firebase project ID:", error.message);
   }
-  const isProductionProject = isProductionFirebaseProject();
-  const allowSchedulerOnProduction =
-    String(process.env.ALLOW_SCHEDULER_ON_PROD || "false").trim().toLowerCase() === "true";
   console.log(`[CampaignScheduler] Active Firebase project: ${activeProjectId}.`);
   console.log(`[CampaignScheduler] Cron expression: "${SCHEDULER_CRON_EXPRESSION}".`);
-  if (isProductionProject && !allowSchedulerOnProduction) {
+  if (!shouldStartCampaignScheduler(isProductionFirebaseProject())) {
     console.warn(
-      "[CampaignScheduler] Scheduler skipped: production Firebase project/environment; " +
-      "set ALLOW_SCHEDULER_ON_PROD=true to explicitly override.",
+      "[CampaignScheduler] Startup catch-up and minute cron are disabled for production Firebase projects.",
     );
   } else {
     console.log("[CampaignScheduler] Scheduler started.");

@@ -7,7 +7,7 @@ import { db, storage } from "@/lib/firebase";
 import { getApiBaseUrlSync, fastFetchBackend } from "@/lib/apiClient";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { DataLoadError } from "@/components/admin/LoadingState";
-import { Card, CardContent } from "@/components/ui/card";
+import { Card, CardLoader, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -789,14 +789,14 @@ function CategoriesPage() {
               <Layers className="h-4 w-4 text-primary" />
               <span>Main Categories</span>
               <Badge variant="secondary" className="text-[10px] ml-1 bg-primary/10 text-primary">
-                {categories.length}
+                {catLoading ? <CardLoader compact /> : categories.length}
               </Badge>
             </TabsTrigger>
             <TabsTrigger value="subcategories" className="rounded-xl text-xs gap-1.5 font-bold data-[state=active]:bg-background data-[state=active]:shadow-xs px-4">
               <FolderTree className="h-4 w-4 text-emerald-600" />
               <span>Subcategories</span>
               <Badge variant="secondary" className="text-[10px] ml-1 bg-emerald-500/10 text-emerald-600">
-                {subcategories.length}
+                {subLoading ? <CardLoader compact /> : subcategories.length}
               </Badge>
             </TabsTrigger>
           </TabsList>

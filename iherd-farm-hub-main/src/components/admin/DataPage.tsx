@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { Search, Filter, Plus, Download, Calendar, MapPin, ArrowUpDown, Layers, RotateCcw, CalendarDays, Loader2 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import {
   Select,
   SelectContent,
@@ -39,6 +39,7 @@ export type Column<T> = {
 export type KPI = {
   label: string;
   value: string | number;
+  loading?: boolean;
   hint?: string;
   change?: string;
   up?: boolean;
@@ -306,7 +307,8 @@ export function DataPage<T extends object>({
   isLoading = false,
   error,
   onRetry,
-  isFetchingBalance = false,
+  loadingAccounts = false,
+  incomplete = false,
   exportFilename,
   onExport,
   customExportColumns,
@@ -332,7 +334,8 @@ export function DataPage<T extends object>({
   isLoading?: boolean;
   error?: unknown;
   onRetry?: () => void;
-  isFetchingBalance?: boolean;
+  loadingAccounts?: boolean;
+  incomplete?: boolean;
   exportFilename?: string;
   onExport?: (exportData: T[]) => void;
   customExportColumns?: CsvColumn<T>[];
@@ -359,10 +362,12 @@ export function DataPage<T extends object>({
     () => (Array.isArray(data) ? data.filter((row): row is T => typeof row === "object" && row !== null && !Array.isArray(row)) : []),
     [data],
   );
+  const hasSearch = Boolean(q.trim());
   const searchIndex = useMemo(
     () =>
       records.map((row) => {
         const entries: SearchEntry[] = [];
+        if (!hasSearch) return { row, entries };
         SEARCH_FIELDS.forEach((field) => collectSearchEntries(getValue(row, field), field, 0, entries));
         (searchKeys || []).forEach((field) =>
           collectSearchEntries(getValue(row, field), field, 0, entries),
@@ -371,7 +376,7 @@ export function DataPage<T extends object>({
         collectSearchEntries(getValue(getValue(row, "rawOrder"), "items"), "rawOrder.items", 0, entries);
         return { row, entries };
       }),
-    [records, searchKeys],
+    [records, searchKeys, hasSearch],
   );
 
   useEffect(() => {
@@ -660,10 +665,10 @@ export function DataPage<T extends object>({
               size="sm"
               className="gap-1.5 font-semibold text-xs bg-card hover:bg-muted"
               onClick={handleExport}
-              disabled={isLoading || records.length === 0}
+              disabled={isLoading || loadingAccounts || incomplete || records.length === 0}
               title={`Download CSV containing ${filtered.length} filtered rows`}
             >
-              <Download className="h-4 w-4 text-emerald-600" /> Export CSV ({filtered.length})
+              <Download className="h-4 w-4 text-emerald-600" /> Export CSV{!loadingAccounts && !incomplete && ` (${filtered.length})`}
             </Button>
             {typeof primaryAction === "string" ? (
               primaryAction && onPrimaryAction ? (
@@ -686,34 +691,32 @@ export function DataPage<T extends object>({
 
       {effectiveKpis && effectiveKpis.length > 0 && (
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-          {effectiveKpis.map((k) => (
-            <Card key={k.label} className="p-4 rounded-2xl relative overflow-hidden">
-              <div className="text-xs uppercase tracking-wide text-muted-foreground">
-                {k.label}
-              </div>
-              {isLoading ? (
-                <div className="h-8 w-24 bg-muted/70 rounded-lg mt-2 animate-pulse" />
-              ) : (
-                <div className="mt-1 text-2xl font-bold text-foreground">{k.value}</div>
-              )}
-              {(k.hint || k.change) && (
-                <div className={`text-xs mt-1 ${k.change ? (k.up ? 'text-emerald-500 font-medium' : 'text-muted-foreground') : 'text-muted-foreground'}`}>
-                  {k.change || k.hint}
+          {effectiveKpis.map((k) => {
+            const pending = k.loading ?? (isLoading || k.value === "…");
+            return (
+              <Card key={k.label} className="p-4 rounded-2xl relative overflow-hidden">
+                <div className="text-xs uppercase tracking-wide text-muted-foreground">
+                  {k.label}
                 </div>
-              )}
-            </Card>
-          ))}
+                {incomplete && !loadingAccounts ? (
+                  <div className="mt-1 text-lg font-semibold text-muted-foreground">Unavailable</div>
+                ) : pending ? (
+                  <div className="mt-1"><CardLoader /></div>
+                ) : (
+                  <div className="mt-1 text-2xl font-bold text-foreground">{k.value}</div>
+                )}
+                {!pending && !incomplete && (k.hint || k.change) && (
+                  <div className={`text-xs mt-1 ${k.change ? (k.up ? 'text-emerald-500 font-medium' : 'text-muted-foreground') : 'text-muted-foreground'}`}>
+                    {k.change || k.hint}
+                  </div>
+                )}
+              </Card>
+            );
+          })}
         </div>
       )}
 
       <Card className="rounded-2xl overflow-hidden relative shadow-sm">
-        {/* Animated Loading Bar Indicator */}
-        {isLoading && (
-          <div className="absolute top-0 left-0 right-0 h-1 bg-primary/20 overflow-hidden z-20">
-            <div className="h-full bg-primary animate-pulse w-full" />
-          </div>
-        )}
-
         <div className="flex flex-col gap-3 p-4 border-b space-y-2 md:space-y-0">
           {/* Top Row: Search input + Live Filtered Count Badge + Clear Filters */}
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -733,7 +736,13 @@ export function DataPage<T extends object>({
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary font-semibold text-xs border border-primary/20 shadow-xs">
                 <Layers className="h-3.5 w-3.5" />
                 <span>
-                  {isLoading ? (
+                  {loadingAccounts || incomplete ? (
+                    <span role="status" className="inline-flex items-center gap-1.5">
+                      {loadingAccounts && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      {loadingAccounts ? "Loading directory…" : "Partial directory"}
+                      {records.length > 0 && ` · ${records.length.toLocaleString()} available`}
+                    </span>
+                  ) : isLoading ? (
                     "Loading records…"
                   ) : (
                     <>
@@ -742,13 +751,6 @@ export function DataPage<T extends object>({
                   )}
                 </span>
               </span>
-
-              {isFetchingBalance && (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 font-medium text-[11px] border border-amber-500/20 animate-pulse">
-                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-ping" />
-                  Fetching remaining balance...
-                </span>
-              )}
 
               {isAnyFilterActive && (
                 <Button

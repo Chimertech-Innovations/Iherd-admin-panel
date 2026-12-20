@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useEffect } from "react";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -403,7 +403,7 @@ function ShippingConfigPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Configured Zones</div>
-            <div className="text-xl font-bold text-foreground">{zonesList.length} Regional Zones</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{zonesList.length} Regional Zones</>}</div>
           </div>
         </Card>
 
@@ -413,7 +413,7 @@ function ShippingConfigPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Active Zone Slabs</div>
-            <div className="text-xl font-bold text-foreground">{currentPricing.slabs.length} Weight Tiers</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>{currentPricing.slabs.length} Weight Tiers</>}</div>
           </div>
         </Card>
 
@@ -423,7 +423,7 @@ function ShippingConfigPage() {
           </div>
           <div>
             <div className="text-xs text-muted-foreground font-medium">Extra Price per Kg</div>
-            <div className="text-xl font-bold text-foreground">₹{currentPricing.extraPricePerKg} / kg</div>
+            <div className="text-xl font-bold text-foreground">{isLoading ? <CardLoader /> : <>₹{currentPricing.extraPricePerKg} / kg</>}</div>
           </div>
         </Card>
 
@@ -434,7 +434,7 @@ function ShippingConfigPage() {
           <div>
             <div className="text-xs text-muted-foreground font-medium">Est. Delivery Time</div>
             <div className="text-sm font-bold text-foreground truncate max-w-[170px]">
-              {currentDeliveryTime.en || "—"}
+              {isLoading ? <CardLoader /> : currentDeliveryTime.en || "—"}
             </div>
           </div>
         </Card>
@@ -492,7 +492,7 @@ function ShippingConfigPage() {
         {/* Right Column: Zone Pricing Slabs, State Codes & Timelines */}
         <div className="lg:col-span-8 space-y-5">
           {/* Zone Header Banner & MAPPED STATE CODES EDITOR */}
-          <Card className="p-5 rounded-2xl border bg-card shadow-sm space-y-4">
+          <Card loading={isLoading} loadingLabel="Loading shipping configuration" className="p-5 rounded-2xl border bg-card shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-bold text-foreground flex items-center gap-2">
@@ -713,7 +713,7 @@ function ShippingConfigPage() {
           </Card>
 
           {/* Slabs Table */}
-          <Card className="rounded-2xl border overflow-hidden shadow-sm">
+          <Card loading={isLoading} loadingLabel="Loading pricing tiers" className="rounded-2xl border overflow-hidden shadow-sm">
             <div className="p-4 bg-muted/20 border-b flex items-center justify-between">
               <div>
                 <h4 className="font-bold text-sm text-foreground">Weight-Based Price Slabs</h4>

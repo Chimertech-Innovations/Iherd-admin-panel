@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { AlertCircle, LoaderCircle } from "lucide-react";
+import { AlertCircle } from "lucide-react";
 import { useIsFetching, useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,10 @@ type FailedQuery = {
 
 export function ActiveQueryStatus() {
   const queryClient = useQueryClient();
-  const fetchingCount = useIsFetching();
+  const retrying = useIsFetching({
+    predicate: (query) =>
+      query.isActive() && !query.meta?.inlineError && query.state.status === "error",
+  });
   const [failedQueries, setFailedQueries] = useState<FailedQuery[]>([]);
 
   useEffect(() => {
@@ -22,7 +25,10 @@ export function ActiveQueryStatus() {
       setFailedQueries(
         queryCache
           .getAll()
-          .filter((query) => query.isActive() && query.state.status === "error")
+          .filter(
+            (query) =>
+              query.isActive() && !query.meta?.inlineError && query.state.status === "error",
+          )
           .map((query) => ({
             key: query.queryKey,
             message:
@@ -37,7 +43,7 @@ export function ActiveQueryStatus() {
     return queryCache.subscribe(updateErrors);
   }, [queryClient]);
 
-  if (!fetchingCount && failedQueries.length === 0) return null;
+  if (failedQueries.length === 0) return null;
 
   const retryFailedQueries = () => {
     void Promise.all(
@@ -49,14 +55,6 @@ export function ActiveQueryStatus() {
 
   return (
     <div className="mb-4 space-y-2" aria-live="polite">
-      {fetchingCount > 0 && (
-        <div className="flex items-center gap-2 rounded-lg border border-primary/20 bg-primary/5 px-3 py-2 text-xs text-primary">
-          <LoaderCircle className="h-4 w-4 animate-spin" />
-          {failedQueries.length > 0
-            ? `Retrying or refreshing ${fetchingCount} data request${fetchingCount === 1 ? "" : "s"}…`
-            : `Loading ${fetchingCount} data request${fetchingCount === 1 ? "" : "s"}…`}
-        </div>
-      )}
       {failedQueries.length > 0 && (
         <div
           role="alert"
@@ -80,7 +78,7 @@ export function ActiveQueryStatus() {
             variant="outline"
             size="sm"
             onClick={retryFailedQueries}
-            disabled={fetchingCount > 0}
+            disabled={retrying > 0}
             className="shrink-0"
           >
             <RefreshCw className="mr-2 h-3.5 w-3.5" />

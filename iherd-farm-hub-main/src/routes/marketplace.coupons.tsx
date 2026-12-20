@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, useMemo } from "react";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -362,8 +362,8 @@ function CouponsPage() {
               <Ticket className="h-4 w-4" />
             </div>
           </div>
-          {isLoading ? (
-            <div className="h-8 w-16 bg-muted/70 rounded-lg mt-2 animate-pulse" />
+          {couponsLoading ? (
+            <CardLoader />
           ) : (
             <div className="mt-2 text-2xl font-bold">{totalCoupons}</div>
           )}
@@ -377,8 +377,8 @@ function CouponsPage() {
               <CheckCircle2 className="h-4 w-4" />
             </div>
           </div>
-          {isLoading ? (
-            <div className="h-8 w-16 bg-muted/70 rounded-lg mt-2 animate-pulse" />
+          {couponsLoading ? (
+            <CardLoader />
           ) : (
             <div className="mt-2 text-2xl font-bold text-emerald-600">{activeCoupons}</div>
           )}
@@ -392,8 +392,8 @@ function CouponsPage() {
               <Power className="h-4 w-4" />
             </div>
           </div>
-          {isLoading ? (
-            <div className="h-8 w-16 bg-muted/70 rounded-lg mt-2 animate-pulse" />
+          {couponsLoading ? (
+            <CardLoader />
           ) : (
             <div className="mt-2 text-2xl font-bold text-red-600">{deactivatedCoupons}</div>
           )}
@@ -407,8 +407,8 @@ function CouponsPage() {
               <Package className="h-4 w-4" />
             </div>
           </div>
-          {isLoading ? (
-            <div className="h-8 w-16 bg-muted/70 rounded-lg mt-2 animate-pulse" />
+          {couponsLoading ? (
+            <CardLoader />
           ) : (
             <div className="mt-2 text-2xl font-bold">{products.length} Products</div>
           )}
@@ -418,12 +418,6 @@ function CouponsPage() {
 
       {/* Main Table Card */}
       <Card className="rounded-2xl overflow-hidden border-border relative">
-        {/* Animated Progress Bar */}
-        {isLoading && (
-          <div className="absolute top-0 left-0 right-0 h-1 bg-primary/20 overflow-hidden z-20">
-            <div className="h-full bg-primary animate-pulse w-full" />
-          </div>
-        )}
 
         <div className="p-4 border-b flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
           <div className="relative flex-1 max-w-sm">

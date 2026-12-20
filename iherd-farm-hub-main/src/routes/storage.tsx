@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
@@ -495,7 +495,7 @@ function StoragePage() {
                 <div className="min-w-0">
                   <div className="text-[11px] text-muted-foreground truncate font-medium">{k.label}</div>
                   <div className="text-lg font-bold tracking-tight text-foreground">
-                    {isLoading ? "…" : k.value}
+                    {isLoading ? <CardLoader /> : k.value}
                   </div>
                 </div>
               </div>

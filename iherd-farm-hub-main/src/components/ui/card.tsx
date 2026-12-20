@@ -1,16 +1,48 @@
+import { LoaderCircle } from "lucide-react";
 import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
-  ({ className, ...props }, ref) => (
-    <div
-      ref={ref}
-      className={cn("rounded-xl border bg-card text-card-foreground shadow", className)}
-      {...props}
-    />
-  ),
-);
+export function CardLoader({
+  label = "Loading",
+  compact = false,
+}: {
+  label?: string;
+  compact?: boolean;
+}) {
+  return (
+    <span
+      role="status"
+      className={cn(
+        "inline-flex items-center gap-2 align-middle text-xs font-medium text-primary normal-case tracking-normal",
+        !compact && "min-h-8",
+      )}
+    >
+      <LoaderCircle aria-hidden="true" className="size-4 shrink-0 motion-safe:animate-spin" />
+      <span className={compact ? "sr-only" : undefined}>{label}…</span>
+    </span>
+  );
+}
+
+const Card = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement> & { loading?: boolean; loadingLabel?: string }
+>(({ className, loading, loadingLabel, children, ...props }, ref) => (
+  <div
+    ref={ref}
+    className={cn("rounded-xl border bg-card text-card-foreground shadow", className)}
+    {...props}
+    aria-busy={loading || undefined}
+  >
+    {loading ? (
+      <div className="grid min-h-28 w-full place-items-center">
+        <CardLoader label={loadingLabel} />
+      </div>
+    ) : (
+      children
+    )}
+  </div>
+));
 Card.displayName = "Card";
 
 const CardHeader = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(

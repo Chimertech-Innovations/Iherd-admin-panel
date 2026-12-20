@@ -5,7 +5,7 @@ import { collection, collectionGroup, getDocs } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { getApiBaseUrlSync } from "@/lib/apiClient";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -329,7 +329,7 @@ function TokenAdvancePage() {
 
       {/* Current Rates Configuration Card */}
       <div className="grid lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-2 p-6 rounded-2xl border-border">
+        <Card loading={isLoading} loadingLabel="Loading advance rates" className="lg:col-span-2 p-6 rounded-2xl border-border">
           <div className="flex items-center justify-between pb-4 border-b">
             <div>
               <h3 className="font-semibold text-base">Cattle Species Booking Rates</h3>
@@ -448,7 +448,7 @@ function TokenAdvancePage() {
 
         {/* Live Overview & Stats Card */}
         <div className="space-y-4">
-          <Card className="p-5 rounded-2xl border-border bg-card">
+          <Card loading={isLoading} loadingLabel="Loading active rates" className="p-5 rounded-2xl border-border bg-card">
             <h4 className="font-semibold text-sm mb-3">Live Active Rates</h4>
             <div className="space-y-2.5">
               <div className="flex justify-between items-center text-sm p-2 rounded-lg bg-muted/40">
@@ -477,7 +477,7 @@ function TokenAdvancePage() {
               </div>
               <div>
                 <div className="text-xs text-muted-foreground">Total Cattle Orders</div>
-                <div className="text-xl font-bold">{ordersLoading ? "…" : cattleOrders.length}</div>
+                <div className="text-xl font-bold">{ordersLoading ? <CardLoader /> : cattleOrders.length}</div>
               </div>
             </div>
             <div className="mt-3 pt-3 border-t text-xs text-muted-foreground">

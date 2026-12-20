@@ -234,7 +234,7 @@ function SellersPage() {
         kpis={[
           { label: "Total Sellers", value: isLoading ? "…" : totalSellers.toLocaleString(), change: "Registered vendors", up: true },
           { label: "Verified Sellers", value: isLoading ? "…" : verifiedSellers.toLocaleString(), change: "Verified vendors", up: true },
-          { label: "Products Listed", value: productsLoading ? "…" : totalListedProducts.toLocaleString(), change: "Catalog items", up: true },
+          { label: "Products Listed", loading: productsLoading, value: totalListedProducts.toLocaleString(), change: "Catalog items", up: true },
         ]}
         data={sellers}
         rowHref={(row) => `/users/${row.id}`}

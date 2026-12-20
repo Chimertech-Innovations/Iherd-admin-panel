@@ -55,7 +55,7 @@ import {
   ShoppingBag,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeader } from "@/components/admin/PageHeader";
 import { StatusBadge } from "@/components/admin/StatusBadge";
@@ -1042,7 +1042,7 @@ function UserDetail() {
 
   if (backendLoading && !backendFullData) {
     return (
-      <div className="space-y-6 pb-12 animate-pulse">
+      <div className="space-y-6 pb-12">
         {/* Top bar skeleton */}
         <div className="flex items-center justify-between">
           <div className="h-8 w-32 bg-muted/60 rounded-xl" />
@@ -1060,6 +1060,7 @@ function UserDetail() {
 
         {/* Hero Card Skeleton */}
         <Card className="p-6 rounded-3xl border border-border/60 bg-card space-y-6">
+          <CardLoader label="Loading user profile" />
           <div className="grid grid-cols-1 md:grid-cols-[auto_1fr_auto] gap-6 items-center">
             <div className="h-24 w-24 rounded-full bg-muted/70 mx-auto md:mx-0" />
             <div className="space-y-2.5 text-center md:text-left">
@@ -1083,8 +1084,8 @@ function UserDetail() {
         <div className="space-y-4">
           <div className="h-12 w-full bg-muted/40 rounded-2xl" />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="h-64 bg-muted/30 rounded-3xl" />
-            <div className="h-64 bg-muted/30 rounded-3xl" />
+            <Card loading loadingLabel="Loading account details" className="grid h-64 rounded-3xl" />
+            <Card loading loadingLabel="Loading account details" className="grid h-64 rounded-3xl" />
           </div>
         </div>
       </div>

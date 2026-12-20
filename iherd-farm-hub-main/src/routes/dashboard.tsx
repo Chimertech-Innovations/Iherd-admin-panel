@@ -96,7 +96,7 @@ import {
   DialogClose,
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { PageHeader } from "@/components/admin/PageHeader";
@@ -287,6 +287,7 @@ function formatTimeAgo(d: Date | null): string {
 }
 
 function Kpi({
+  loading,
   label,
   value,
   delta,
@@ -297,6 +298,7 @@ function Kpi({
 }: {
   label: string;
   value: string | number;
+  loading: boolean;
   delta?: string;
   up?: boolean;
   icon: any;
@@ -305,7 +307,7 @@ function Kpi({
 }) {
   return (
     <Card
-      onClick={onClick}
+      onClick={loading ? undefined : onClick}
       className={`p-5 rounded-2xl relative overflow-hidden border shadow-sm transition-all duration-200 ${
         onClick
           ? "cursor-pointer hover:shadow-lg hover:border-primary/50 hover:bg-muted/10 group"
@@ -321,13 +323,13 @@ function Kpi({
             )}
           </div>
           <div className="mt-2 text-3xl font-bold tracking-tight text-foreground">
-            {value === "…" || value === "loading" ? (
-              <span className="inline-block h-8 w-24 bg-muted/70 rounded-xl animate-pulse mt-0.5" />
+            {loading ? (
+              <CardLoader />
             ) : (
               value
             )}
           </div>
-          {delta && (
+          {!loading && delta && (
             <div
               className={`mt-2 inline-flex items-center gap-1 text-xs font-medium ${
                 up ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
@@ -425,7 +427,6 @@ function Dashboard() {
   const { data: productOrders = [], isLoading: productOrdersLoading } = useFirebaseCollection("ProductOrders");
   const { data: groupFarms = [], isLoading: groupFarmsLoading } = useFirebaseCollectionGroup<any>("farms");
   const { data: topFarms = [], isLoading: topFarmsLoading } = useFirebaseCollection<any>("farms");
-  const { data: roleDocs = [], isLoading: rolesLoading } = useFirebaseCollectionGroup<any>("roles");
   const { data: coupons = [], isLoading: couponsLoading } = useCoupons();
   const { data: tokenAdvData } = useTokenAdvance();
   const { data: bestSellers = [] } = useBestSellers();
@@ -438,7 +439,7 @@ function Dashboard() {
     isLoading: dirLoading,
   } = useVerifiedDirectory();
 
-  const isInitialLoading = dirLoading || fsLoading || rolesLoading || usersLoading;
+  const loginsLoading = usersLoading || fsLoading;
 
   // Enriched product orders from API
   const { data: apiProductOrders = [], isLoading: apiProductOrdersLoading } = useQuery({
@@ -462,6 +463,7 @@ function Dashboard() {
     staleTime: 30_000,
   });
 
+  const ordersLoading = apiProductOrders.length === 0 && productOrders.length === 0 && (productOrdersLoading || apiProductOrdersLoading);
   const effectiveProductOrders = apiProductOrders.length > 0 ? apiProductOrders : productOrders;
 
   // Extract all farms across Firestore users & collectionGroup query
@@ -689,11 +691,8 @@ function Dashboard() {
   }, [groupCattles, groupCattle, cattle, firestoreUsers, allUsers]);
 
   const filteredCattle = useMemo(() => allCattleCombined.filter(isMatchDate), [allCattleCombined, selectedMonth, selectedYear, startDate, endDate]);
-  const isCattleLoading =
-    groupCattlesLoading ||
-    groupCattleLoading ||
-    marketplaceCattleLoading ||
-    (cattle.length === 0 && backendMarketplaceCattleLoading);
+  const isCattleLoading = allCattleCombined.length === 0 &&
+    (groupCattlesLoading || groupCattleLoading || marketplaceCattleLoading);
   const filteredProducts = useMemo(() => products.filter(isMatchDate), [products, selectedMonth, selectedYear, startDate, endDate]);
   const filteredProductOrders = useMemo(
     () => effectiveProductOrders.filter(isMatchDate),
@@ -713,8 +712,7 @@ function Dashboard() {
   const verifiedFarmersCount = filteredVerifiedFarmers.length;
   const farmsCount = (selectedMonth === "all" && selectedYear === "all" && !startDate && !endDate) ? allFarms.length : filteredFarms.length;
   const farmCountLoading =
-    isInitialLoading ||
-    (farmsCount === 0 && (groupFarmsLoading || topFarmsLoading || apiFarmsLoading));
+    allFarms.length === 0 && (groupFarmsLoading || topFarmsLoading || apiFarmsLoading || loginsLoading);
   const sellersCount = filteredSellers.length;
   const cattleCount = filteredCattle.length;
   const vetsCount = filteredVets.length;
@@ -1460,28 +1458,28 @@ function Dashboard() {
             <Link to="/farmers" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">🌾 Farmers</span>
-                <span className="text-xs font-mono font-bold text-primary">{isInitialLoading ? "…" : farmersCount}</span>
+                <span className="text-xs font-mono font-bold text-primary">{dirLoading ? <CardLoader compact /> : farmersCount}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Manage dairy producers & farms</p>
             </Link>
             <Link to="/sellers" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">🏪 Sellers</span>
-                <span className="text-xs font-mono font-bold text-blue-600">{isInitialLoading ? "…" : sellersCount}</span>
+                <span className="text-xs font-mono font-bold text-blue-600">{dirLoading ? <CardLoader compact /> : sellersCount}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Marketplace vendors & stores</p>
             </Link>
             <Link to="/vets" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">🩺 Veterinarians</span>
-                <span className="text-xs font-mono font-bold text-purple-600">{isInitialLoading ? "…" : vetsCount}</span>
+                <span className="text-xs font-mono font-bold text-purple-600">{dirLoading ? <CardLoader compact /> : vetsCount}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Licensed doctors & telemedicine</p>
             </Link>
             <Link to="/users" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">👥 All App Users</span>
-                <span className="text-xs font-mono font-bold text-emerald-600">{isInitialLoading ? "…" : allUsers.length}</span>
+                <span className="text-xs font-mono font-bold text-emerald-600">{usersLoading ? <CardLoader compact /> : allUsers.length}</span>
               </div>
               <p className="text-[11px] text-muted-foreground mt-1">Firebase auth & buyer accounts</p>
             </Link>
@@ -1498,7 +1496,7 @@ function Dashboard() {
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Link to="/farms" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
-              <div className="text-xl font-black text-foreground">{farmCountLoading ? "…" : farmsCount}</div>
+              <div className="text-xl font-black text-foreground">{farmCountLoading ? <CardLoader compact /> : farmsCount}</div>
               <div className="text-xs font-bold text-foreground mt-0.5">🏡 Registered Farms</div>
               <p className="text-[11px] text-muted-foreground mt-1">Geo-mapped dairy farm facilities</p>
             </Link>
@@ -1508,7 +1506,7 @@ function Dashboard() {
               <p className="text-[11px] text-muted-foreground mt-1">Verified cattle breeds & RFID records</p>
             </Link>
             <Link to="/marketplace/products" className="p-3.5 rounded-2xl border bg-card hover:bg-muted/40 transition-colors block">
-              <div className="text-xl font-black text-primary">{productsLoading ? "…" : productsCount}</div>
+              <div className="text-xl font-black text-primary">{productsLoading ? <CardLoader compact /> : productsCount}</div>
               <div className="text-xs font-bold text-foreground mt-0.5">📦 Products Catalog</div>
               <p className="text-[11px] text-muted-foreground mt-1">Feed, supplements, and supplies</p>
             </Link>
@@ -1913,7 +1911,8 @@ function Dashboard() {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi
           label="Total Farmers"
-          value={isInitialLoading ? "…" : farmersCount.toLocaleString()}
+          loading={dirLoading}
+          value={farmersCount.toLocaleString()}
           delta={`${verifiedFarmersCount} Verified`}
           up
           icon={Users}
@@ -1925,7 +1924,8 @@ function Dashboard() {
         />
         <Kpi
           label="Registered Farms"
-          value={farmCountLoading ? "…" : farmsCount.toLocaleString()}
+          loading={farmCountLoading}
+          value={farmsCount.toLocaleString()}
           delta="Registered locations"
           up
           icon={Landmark}
@@ -1937,7 +1937,8 @@ function Dashboard() {
         />
         <Kpi
           label="Total Sellers"
-          value={isInitialLoading ? "…" : sellersCount.toLocaleString()}
+          loading={dirLoading}
+          value={sellersCount.toLocaleString()}
           delta="Registered vendors"
           up
           icon={Store}
@@ -1949,7 +1950,8 @@ function Dashboard() {
         />
         <Kpi
           label="Cattle Registered"
-          value={isCattleLoading ? "…" : cattleCount.toLocaleString()}
+          loading={isCattleLoading}
+          value={cattleCount.toLocaleString()}
           delta={cattleOrdersLoading ? "Loading orders…" : `${filteredCattleOrders.length} booked`}
           up
           icon={Beef}
@@ -1960,7 +1962,8 @@ function Dashboard() {
         />
         <Kpi
           label="Total Products"
-          value={productsLoading ? "…" : productsCount.toLocaleString()}
+          loading={productsLoading}
+          value={productsCount.toLocaleString()}
           delta={`${periodProductsCount} in period`}
           up
           icon={ShoppingBag}
@@ -1971,7 +1974,8 @@ function Dashboard() {
         />
         <Kpi
           label="Product Orders"
-          value={isInitialLoading || productOrdersLoading || apiProductOrdersLoading ? "…" : filteredProductOrders.length.toLocaleString()}
+          loading={ordersLoading}
+          value={filteredProductOrders.length.toLocaleString()}
           delta="Marketplace orders"
           up
           icon={PackageCheck}
@@ -1983,7 +1987,8 @@ function Dashboard() {
         />
         <Kpi
           label="Available Coupons"
-          value={isInitialLoading || couponsLoading ? "…" : activeCouponsCount.toLocaleString()}
+          loading={couponsLoading}
+          value={activeCouponsCount.toLocaleString()}
           delta="Live marketplace"
           up
           icon={Ticket}
@@ -1995,7 +2000,8 @@ function Dashboard() {
         />
         <Kpi
           label="App Logins in Period"
-          value={isInitialLoading ? "…" : activeLogins.length.toLocaleString()}
+          loading={loginsLoading}
+          value={activeLogins.length.toLocaleString()}
           delta="User logins"
           up
           icon={LogIn}
@@ -2069,7 +2075,7 @@ function Dashboard() {
               </div>
               <div className="mt-4 pt-3 border-t border-border/40">
                 <div className="text-2xl font-black text-foreground">
-                  {isInitialLoading ? "…" : allUsers.length}
+                  {usersLoading ? <CardLoader compact /> : allUsers.length}
                 </div>
                 <div className="text-[10px] text-emerald-600 font-semibold mt-0.5 flex items-center gap-1">
                   <CheckCheck className="h-3 w-3" /> {activeLogins.length} Logins in period
@@ -2102,11 +2108,11 @@ function Dashboard() {
               <div className="mt-4 pt-3 border-t border-border/40 space-y-1 text-[11px]">
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🌾 Farmers:</span>
-                  <span className="font-bold text-foreground">{isInitialLoading ? "…" : farmersCount}</span>
+                  <span className="font-bold text-foreground">{dirLoading ? <CardLoader compact /> : farmersCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🏪 Sellers:</span>
-                  <span className="font-bold text-foreground">{isInitialLoading ? "…" : sellersCount}</span>
+                  <span className="font-bold text-foreground">{dirLoading ? <CardLoader compact /> : sellersCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🩺 Vets:</span>
@@ -2140,15 +2146,15 @@ function Dashboard() {
               <div className="mt-4 pt-3 border-t border-border/40 space-y-1 text-[11px]">
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🏡 Farms:</span>
-                  <span className="font-bold text-foreground">{farmCountLoading ? "…" : farmsCount}</span>
+                  <span className="font-bold text-foreground">{farmCountLoading ? <CardLoader compact /> : farmsCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🐄 Cattle:</span>
-                  <span className="font-bold text-foreground">{cattleCount}</span>
+                  <span className="font-bold text-foreground">{isCattleLoading ? <CardLoader compact /> : cattleCount}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">📦 Products:</span>
-                  <span className="font-bold text-foreground">{productsLoading ? "…" : productsCount}</span>
+                  <span className="font-bold text-foreground">{productsLoading ? <CardLoader compact /> : productsCount}</span>
                 </div>
               </div>
             </div>
@@ -2178,15 +2184,15 @@ function Dashboard() {
               <div className="mt-4 pt-3 border-t border-border/40 space-y-1 text-[11px]">
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🛍️ Orders:</span>
-                  <span className="font-bold text-emerald-600">{filteredProductOrders.length}</span>
+                  <span className="font-bold text-emerald-600">{ordersLoading ? <CardLoader compact /> : filteredProductOrders.length}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🪙 Advances:</span>
-                  <span className="font-bold text-foreground">{filteredCattleOrders.length}</span>
+                  <span className="font-bold text-foreground">{cattleOrdersLoading ? <CardLoader compact /> : filteredCattleOrders.length}</span>
                 </div>
                 <div className="flex justify-between font-medium">
                   <span className="text-muted-foreground">🏷️ Coupons:</span>
-                  <span className="font-bold text-foreground">{activeCouponsCount}</span>
+                  <span className="font-bold text-foreground">{couponsLoading ? <CardLoader compact /> : activeCouponsCount}</span>
                 </div>
               </div>
             </div>
@@ -2201,7 +2207,7 @@ function Dashboard() {
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="px-2.5 py-1 rounded-lg bg-background border font-mono text-[11px] font-medium text-muted-foreground">
-                {isInitialLoading ? "…" : allUsers.length} Users → {isInitialLoading ? "…" : farmersCount} Farmers → {farmCountLoading ? "…" : farmsCount} Farms → {productsLoading ? "…" : productsCount} Products → {productOrdersLoading || apiProductOrdersLoading ? "…" : filteredProductOrders.length} Orders
+                {usersLoading ? <CardLoader compact /> : allUsers.length} Users → {dirLoading ? <CardLoader compact /> : farmersCount} Farmers → {farmCountLoading ? <CardLoader compact /> : farmsCount} Farms → {productsLoading ? <CardLoader compact /> : productsCount} Products → {ordersLoading ? <CardLoader compact /> : filteredProductOrders.length} Orders
               </span>
             </div>
           </div>
@@ -2209,7 +2215,7 @@ function Dashboard() {
       </Card>
       <div className="grid gap-4 lg:grid-cols-2">
         {/* User App Logins & Active Sessions Card */}
-        <Card className="p-5 rounded-3xl border shadow-sm">
+        <Card loading={loginsLoading} loadingLabel="Loading recent app logins" className="p-5 rounded-3xl border shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <div className="h-9 w-9 rounded-xl bg-emerald-500/10 text-emerald-600 flex items-center justify-center">
@@ -2263,7 +2269,7 @@ function Dashboard() {
         </Card>
 
         {/* Product Orders in this period list */}
-        <Card className="p-5 rounded-3xl border shadow-sm">
+        <Card loading={ordersLoading} loadingLabel="Loading product orders" className="p-5 rounded-3xl border shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <div className="h-9 w-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
@@ -2314,7 +2320,7 @@ function Dashboard() {
       {/* Visual Analytics & Distribution Charts Grid */}
       <div className="grid gap-4 lg:grid-cols-3">
         {/* Card 1: User Distribution Pie / Donut Chart */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={dirLoading || usersLoading} loadingLabel="Loading user distribution" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -2349,7 +2355,7 @@ function Dashboard() {
                 </PieChart>
               </ResponsiveContainer>
               <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                <span className="text-2xl font-black text-foreground">{isInitialLoading ? "…" : allUsers.length}</span>
+                <span className="text-2xl font-black text-foreground">{usersLoading ? <CardLoader compact /> : allUsers.length}</span>
                 <span className="text-[10px] uppercase font-bold text-muted-foreground tracking-wider">Total Users</span>
               </div>
             </div>
@@ -2372,7 +2378,7 @@ function Dashboard() {
         </Card>
 
         {/* Card 2: User Growth Trend */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={dirLoading} loadingLabel="Loading user growth" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>
@@ -2426,7 +2432,7 @@ function Dashboard() {
         </Card>
 
         {/* Card 3: Revenue Trend */}
-        <Card className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
+        <Card loading={ordersLoading} loadingLabel="Loading revenue trend" className="p-5 rounded-3xl border shadow-sm flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-2">
               <div>

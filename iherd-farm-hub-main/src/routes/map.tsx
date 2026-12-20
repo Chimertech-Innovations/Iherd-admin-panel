@@ -1,3 +1,4 @@
+import { CardLoader } from "@/components/ui/card";
 import { useState, useMemo, useEffect } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { LeafletMap, TileLayerType, DEFAULT_INDIA_CENTER, DEFAULT_INDIA_ZOOM } from "@/components/admin/LeafletMap";
@@ -80,12 +81,13 @@ function LiveGeoMapPage() {
   const { data: directFarmers = [], isLoading: farmersLoading } = useFirebaseCollection<any>("farmers");
   const { data: directVets = [], isLoading: vetsLoading } = useFirebaseCollection<any>("vets");
   const { data: directSellers = [], isLoading: sellersLoading } = useFirebaseCollection<any>("sellers");
-  const { data: groupCattles = [] } = useFirebaseCollectionGroup<any>("cattles");
-  const { data: groupCattle = [] } = useFirebaseCollectionGroup<any>("cattle");
-  const { data: marketplaceCattle = [] } = useFirebaseCollection<any>("cattle-marketplace");
-  const { data: groupFarms = [] } = useFirebaseCollectionGroup<any>("farms");
-  const { data: topFarms = [] } = useFirebaseCollection<any>("farms");
+  const { data: groupCattles = [], isLoading: groupCattlesLoading } = useFirebaseCollectionGroup<any>("cattles");
+  const { data: groupCattle = [], isLoading: groupCattleLoading } = useFirebaseCollectionGroup<any>("cattle");
+  const { data: marketplaceCattle = [], isLoading: marketplaceCattleLoading } = useFirebaseCollection<any>("cattle-marketplace");
+  const { data: groupFarms = [], isLoading: groupFarmsLoading } = useFirebaseCollectionGroup<any>("farms");
+  const { data: topFarms = [], isLoading: topFarmsLoading } = useFirebaseCollection<any>("farms");
   const {
+    isLoading: directoryLoading,
     farmCount: firebaseFarmCount,
     farmerCount: firebaseFarmerCount,
     vetCount: firebaseVetCount,
@@ -724,6 +726,10 @@ function LiveGeoMapPage() {
     firebaseCattleCount,
   ]);
 
+  const cattleLoading = !counts.cattle && (backendLoading || groupCattlesLoading || groupCattleLoading || marketplaceCattleLoading);
+  const totalsLoading = directoryLoading || cattleLoading;
+  const mapLoading = totalsLoading || backendLoading || authLoading || usersLoading || farmersLoading || vetsLoading || sellersLoading || groupFarmsLoading || topFarmsLoading;
+
   // 5. Filtering & Sorting Logic
   const filteredAndSortedEntities = useMemo(() => {
     let result = allGeoEntities;
@@ -836,13 +842,9 @@ function LiveGeoMapPage() {
 
   return (
     <div className="relative w-full h-[calc(100vh-3.6rem)] overflow-hidden bg-background">
-      {(backendLoading || backendError) && (
+      {backendError && (
         <div className="absolute bottom-4 left-4 z-[850] max-w-sm rounded-xl border bg-background/95 p-3 shadow-lg">
-          {backendLoading ? (
-            <p role="status" className="text-sm text-muted-foreground">Loading supplementary map data…</p>
-          ) : (
-            <DataLoadError error={backendError} onRetry={() => setBackendRetry((retry) => retry + 1)} />
-          )}
+          <DataLoadError error={backendError} onRetry={() => setBackendRetry((retry) => retry + 1)} />
         </div>
       )}
       {/* 1. FULL VIEW LEAFLET MAP (Takes 100% of Viewport) */}
@@ -872,7 +874,7 @@ function LiveGeoMapPage() {
           }`}
         >
           <MapPin className="h-3.5 w-3.5" />
-          <span>All India ({counts.total})</span>
+          <span>All India ({totalsLoading ? <CardLoader compact /> : counts.total})</span>
         </button>
 
         <button
@@ -884,7 +886,7 @@ function LiveGeoMapPage() {
           }`}
         >
           <Building className="h-3.5 w-3.5" />
-          <span>Farms ({counts.farms})</span>
+          <span>Farms ({directoryLoading ? <CardLoader compact /> : counts.farms})</span>
         </button>
 
         <button
@@ -896,7 +898,7 @@ function LiveGeoMapPage() {
           }`}
         >
           <Users className="h-3.5 w-3.5" />
-          <span>Farmers ({counts.farmers})</span>
+          <span>Farmers ({directoryLoading ? <CardLoader compact /> : counts.farmers})</span>
         </button>
 
         <button
@@ -908,7 +910,7 @@ function LiveGeoMapPage() {
           }`}
         >
           <Stethoscope className="h-3.5 w-3.5" />
-          <span>Vets ({counts.vets})</span>
+          <span>Vets ({directoryLoading ? <CardLoader compact /> : counts.vets})</span>
         </button>
 
         <button
@@ -920,7 +922,7 @@ function LiveGeoMapPage() {
           }`}
         >
           <Store className="h-3.5 w-3.5" />
-          <span>Sellers ({counts.sellers})</span>
+          <span>Sellers ({directoryLoading ? <CardLoader compact /> : counts.sellers})</span>
         </button>
 
         <button
@@ -932,7 +934,7 @@ function LiveGeoMapPage() {
           }`}
         >
           <Beef className="h-3.5 w-3.5" />
-          <span>Cattle ({counts.cattle})</span>
+          <span>Cattle ({cattleLoading ? <CardLoader compact /> : counts.cattle})</span>
         </button>
       </div>
 
@@ -954,7 +956,7 @@ function LiveGeoMapPage() {
                 <div className="min-w-0">
                   <h2 className="text-sm font-bold truncate leading-tight">Live Geo Explorer</h2>
                   <p className="text-[11px] text-muted-foreground truncate">
-                    Showing {filteredAndSortedEntities.length} of {counts.total} in India
+                    Showing {filteredAndSortedEntities.length} of {totalsLoading ? <CardLoader compact /> : counts.total} in India
                   </p>
                 </div>
               </div>
@@ -1070,7 +1072,9 @@ function LiveGeoMapPage() {
 
             {/* Scrollable Entity Directory List */}
             <div className="flex-1 overflow-y-auto p-2 space-y-1.5 divide-y divide-border/20">
-              {filteredAndSortedEntities.length === 0 ? (
+              {mapLoading && !filteredAndSortedEntities.length ? (
+                <div className="p-4 text-center"><CardLoader label="Loading locations" /></div>
+              ) : filteredAndSortedEntities.length === 0 ? (
                 <div className="p-6 text-center text-muted-foreground flex flex-col items-center justify-center h-48">
                   <MapPin className="h-7 w-7 text-muted-foreground/30 mb-2" />
                   <p className="text-xs font-semibold">No entities match your filter</p>

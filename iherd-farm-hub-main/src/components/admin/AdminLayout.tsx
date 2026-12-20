@@ -46,7 +46,6 @@ import { AppSidebar } from "./AppSidebar";
 import { ActiveQueryStatus } from "./LoadingState";
 import { NotificationBellPopover } from "./NotificationBellPopover";
 import { useAuth } from "@/hooks/useAuth";
-import { environmentLabel, isProductionProject, projectId } from "@/lib/firebase";
 
 export function AdminLayout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
@@ -138,28 +137,6 @@ export function AdminLayout({ children }: { children: ReactNode }) {
               <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 hidden h-5 select-none items-center gap-1 rounded border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground opacity-100 sm:flex">
                 <span className="text-xs">⌘</span>K
               </kbd>
-            </div>
-            <div
-              className={cn(
-                "hidden items-center gap-2 rounded-md border px-3 py-1.5 sm:flex",
-                isProductionProject
-                  ? "border-red-200 bg-red-50 text-red-900"
-                  : "border-green-200 bg-green-50 text-green-900",
-              )}
-              title={`Firebase project: ${projectId}`}
-            >
-              <span className="text-[10px] font-medium">Firebase</span>
-              <code className="max-w-32 truncate text-[10px]">{projectId}</code>
-              <Badge
-                variant="outline"
-                className={
-                  isProductionProject
-                    ? "border-red-300 bg-white px-1.5 py-0 text-[9px] font-bold text-red-700"
-                    : "border-green-300 bg-white px-1.5 py-0 text-[9px] font-bold text-green-800"
-                }
-              >
-                {isProductionProject ? "PROD" : environmentLabel}
-              </Badge>
             </div>
             <div className="ml-auto flex items-center gap-2">
               <button

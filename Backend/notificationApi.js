@@ -16,18 +16,22 @@ const {
 } = require("firebase-admin/firestore");
 const { getMessaging } = require("firebase-admin/messaging");
 const { getStorage } = require("firebase-admin/storage");
-const { processCampaignCandidates } = require("./campaignScheduler");
+const {
+  processCampaignCandidates, shouldStartCampaignScheduler, allowsExternalDispatch,
+} = require("./campaignScheduler");
 
 const NOTIFICATION_COLLECTION = "push_notifications";
-const TOKEN_COLLECTION = "notification_device_tokens";
+const {
+  TOKEN_COLLECTION, SUPPORTED_ROLES, SUPPORTED_LANGUAGES, hashToken, deviceLanguage,
+  validDeviceToken, isInvalidFcmTokenError, syncTopics, pendingTopics,
+} = require("./deviceTopics");
 const DELIVERY_RESULTS_COLLECTION = "delivery_results";
-const SUPPORTED_ROLES = new Set(["farmer", "veterinarian", "seller"]);
-const SUPPORTED_LANGUAGES = new Set(["en", "ta", "hi"]);
 const VALID_STATUSES = new Set([
   "Scheduled",
   "Processing",
   "Sent",
   "Partially Failed",
+  "unconfirmed",
   "Failed",
   "Cancelled",
 ]);
@@ -38,7 +42,8 @@ const MAX_IMAGE_DOWNLOAD_MS = 10000;
 const MAX_IMAGE_REDIRECTS = 3;
 const FCM_BATCH_SIZE = 500;
 const MAX_SCHEDULE_ATTEMPTS = 5;
-const CAMPAIGN_LANGUAGES = new Set(["en", "hi", "ta", "all"]);
+const LEASE_DURATION_MS = 5 * 60 * 1000;
+const CAMPAIGN_LANGUAGES = new Set([...SUPPORTED_LANGUAGES, "all"]);
 const RESERVED_CAMPAIGN_DATA_KEYS = new Set([
   "from",
   "message_type",
@@ -113,7 +118,7 @@ function normalizeTranslations(value, englishTitle, englishMessage) {
     return translations;
   }
 
-  for (const language of ["ta", "hi"]) {
+  for (const language of [...SUPPORTED_LANGUAGES].filter(code => code !== "en")) {
     const entry = value[language];
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const title = typeof entry.title === "string" ? entry.title.trim() : "";
@@ -136,15 +141,6 @@ function getLocalizedCopy(translations, language) {
   return english;
 }
 
-function hashToken(token) {
-  return crypto.createHash("sha256").update(token).digest("hex");
-}
-
-function isInvalidFcmTokenError(code) {
-  return code === "messaging/registration-token-not-registered" ||
-    code === "messaging/invalid-registration-token";
-}
-
 function classifySendResult(acceptedCount, failedCount) {
   if (acceptedCount > 0 && failedCount > 0) return "Partially Failed";
   if (acceptedCount > 0) return "Sent";
@@ -159,6 +155,7 @@ function parseBearerToken(req) {
 
 function isLocalDevBypassRequest(req) {
   if (String(process.env.DEV_BYPASS_AUTH || "").toLowerCase() !== "true") return false;
+  if (isProductionFirebaseProject()) return false;
   const hostHeader = String(req.headers?.host || "");
   let hostname = "";
   try {
@@ -374,13 +371,16 @@ async function authenticateAdmin(req, res, next) {
   return next();
 }
 
-async function authenticateMobileUser(req, res, next) {
+async function authenticateMobileUser(req, res, next, auth) {
   const token = parseBearerToken(req);
   if (!token) {
     return res.status(401).json({ success: false, code: "AUTH_REQUIRED", error: "A Firebase user session is required." });
   }
   try {
-    const claims = await getAuth().verifyIdToken(token, true);
+    const claims = await (auth || getAuth()).verifyIdToken(token, true);
+    if (!claims.uid || claims.firebase?.sign_in_provider === "anonymous") {
+      return res.status(401).json({ success: false, code: "AUTH_REQUIRED", error: "Sign in to register a device." });
+    }
     req.mobileUser = claims;
     return next();
   } catch {
@@ -691,13 +691,14 @@ function normalizeTopic(value) {
 function normalizeCampaignLanguage(value) {
   const language = typeof value === "string" ? value.trim().toLowerCase() : "";
   if (!CAMPAIGN_LANGUAGES.has(language)) {
-    throw requestError(400, "INVALID_LANGUAGE", "Choose English, Hindi, Tamil, or all languages.");
+    throw requestError(400, "INVALID_LANGUAGE", "Choose a supported campaign language or all languages.");
   }
   return language;
 }
 
 function resolveCampaignTopic(targetType, language, topic) {
   if (targetType === "segment") {
+    language = normalizeCampaignLanguage(language);
     return language === "all" ? "all_users" : `all_users_${language}`;
   }
   if (targetType === "topic") return normalizeTopic(topic);
@@ -752,22 +753,26 @@ function isProductionFirebaseProject() {
   const environmentLabel = String(
     process.env.FIREBASE_ENV_LABEL || process.env.VITE_FIREBASE_ENV_LABEL || "",
   ).trim().toUpperCase();
-  return projectId === "iherd" || environmentLabel === "PROD";
+  return ["auth-b404a", "iherd"].includes(projectId.trim()) || environmentLabel === "PROD";
 }
 
 function needsProductionSendConfirmation(data) {
-  const allUsersTarget =
-    data.audience?.all === true ||
-    String(data.targetTopic || "").startsWith("all_users");
-  return (
-    isProductionFirebaseProject() &&
-    allUsersTarget &&
-    data.confirmedProductionSend !== true
-  );
+  const hasRoles = Array.isArray(data.audience?.roles) && data.audience.roles.length > 0;
+  const broad = data.audience?.all === true || hasRoles || data.campaignType === "console" ||
+    data.targetType === "topic" || data.targetType === "segment" || Boolean(data.targetTopic);
+  return broad && data.confirmedProductionSend !== true;
+}
+
+function requireLocalSchedulerEnabled() {
+  if (!shouldStartCampaignScheduler(isProductionFirebaseProject())) {
+    throw requestError(503, "SCHEDULER_DISABLED", "Local scheduling is disabled for production Firebase projects.");
+  }
 }
 
 function campaignStatusLabel(status) {
   switch (status) {
+    case "unconfirmed":
+      return "Unconfirmed";
     case "Sent":
     case "sent":
       return "Completed";
@@ -833,10 +838,10 @@ function serializeCampaign(id, data) {
       ? data.targetTopic || ""
       : data.targetTopic ||
         (data.audience?.all ? "all_users" : legacyRoles ? `Roles: ${legacyRoles}` : "Unknown target"),
-    sendsCount: data.sendsCount ?? data.acceptedCount ?? null,
-    successCount: data.successCount ?? data.acceptedCount ?? null,
+    estimatedAudience: data.campaignType === "console" ? null : data.estimatedAudience ?? null,
+    sendsCount: data.campaignType === "console" ? null : data.sendsCount ?? data.acceptedCount ?? null,
+    successCount: data.campaignType === "console" ? null : data.successCount ?? data.acceptedCount ?? null,
     failureCount: data.failureCount ?? data.failedCount ?? 0,
-    estimatedAudience: data.estimatedAudience ?? null,
   };
 }
 
@@ -875,6 +880,9 @@ function normalizeCampaignInput(body) {
     throw requestError(400, "INVALID_TARGET", "Choose a user segment or FCM topic.");
   }
   const targetType = body?.targetType === "topic" ? "topic" : "segment";
+  if (!isDraft && targetType === "segment" && !body?.language && !body?.createLanguageCopies) {
+    throw requestError(400, "INVALID_LANGUAGE", "Select a language or explicitly choose all languages.");
+  }
   const language = normalizeCampaignLanguage(body?.language ?? "all");
   const notificationName = typeof body?.notificationName === "string"
     ? body.notificationName.trim()
@@ -910,6 +918,9 @@ function normalizeCampaignInput(body) {
   let variants;
 
   if (body?.createLanguageCopies === true) {
+    if (!isDraft && targetType === "topic") {
+      throw requestError(400, "DUPLICATE_TOPIC", "Use language segments for multiple copies or send one copy to a topic.");
+    }
     if (!Array.isArray(body.variants)) {
       throw requestError(400, "INVALID_VARIANTS", "Provide English, Hindi, and Tamil campaign copies.");
     }
@@ -917,7 +928,12 @@ function normalizeCampaignInput(body) {
       normalizeCampaignLanguage(variant?.language),
       variant,
     ]));
-    variants = ["en", "hi", "ta"].map((copyLanguage) => {
+    if (byLanguage.has("all") || byLanguage.size !== body.variants.length) {
+      throw requestError(400, "INVALID_VARIANTS", "Each copy needs a distinct supported language.");
+    }
+    // Preserve existing three-copy groups and include additional authored locales.
+    const copyLanguages = [...new Set(["en", "hi", "ta", ...byLanguage.keys()])];
+    variants = copyLanguages.map((copyLanguage) => {
       const variant = byLanguage.get(copyLanguage);
       if (!variant && !isDraft) {
         throw requestError(400, "INVALID_VARIANTS", "Provide English, Hindi, and Tamil campaign copies.");
@@ -982,19 +998,12 @@ function normalizeCampaignInput(body) {
     timeZone = timeZone || "Asia/Kolkata";
   }
 
-  const allUsers = variants.some((variant) => variant.targetTopic === "all_users" ||
-    variant.targetTopic.startsWith("all_users_"));
-  const productionConfirmed = body?.confirmedProductionSend === true;
-  if (
-    action !== "draft" &&
-    isProductionFirebaseProject() &&
-    allUsers &&
-    !productionConfirmed
-  ) {
+  const productionConfirmed = action !== "draft" && body?.confirmedProductionSend === true;
+  if (action !== "draft" && !productionConfirmed) {
     throw requestError(
       409,
       "PRODUCTION_CONFIRMATION_REQUIRED",
-      "Confirm the production all-users send before publishing or scheduling this campaign.",
+      "Confirm the campaign audience before publishing or scheduling.",
     );
   }
 
@@ -1200,7 +1209,7 @@ async function listActiveTokens(audience) {
   if (!audience.all) query = query.where("role", "in", audience.roles);
   query = query.orderBy(FieldPath.documentId());
 
-  const records = [];
+  const records = new Map();
   let cursor = null;
   while (true) {
     let pageQuery = query.limit(FCM_BATCH_SIZE);
@@ -1214,33 +1223,130 @@ async function listActiveTokens(audience) {
         value.fcmToken &&
         SUPPORTED_ROLES.has(value.role)
       ) {
-        records.push({ ref: doc.ref, ...value });
+        const key = hashToken(value.fcmToken);
+        const previous = records.get(key);
+        if (!previous || doc.id === key) records.set(key, { ...value, ref: doc.ref });
       }
     }
     cursor = page.docs[page.docs.length - 1];
     if (page.size < FCM_BATCH_SIZE) break;
   }
-  return records;
+  return [...records.values()];
 }
 
-async function saveInvalidTokens(records) {
-  for (let offset = 0; offset < records.length; offset += 450) {
-    const batch = getFirestore().batch();
-    for (const record of records.slice(offset, offset + 450)) {
-      batch.update(record.ref, {
-        active: false,
-        invalidatedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp(),
-      });
-    }
-    await batch.commit();
+function saveInvalidTokens(records, transaction) {
+  for (const record of records) {
+    transaction.update(record.ref, {
+      active: false,
+      invalidatedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
   }
 }
 
-async function deliverNotification(notificationId, notificationData) {
-  const db = getFirestore();
+function createLeaseFields(nowMillis = Date.now(), owner = crypto.randomUUID(), dispatchAttemptId) {
+  return {
+    leaseOwner: owner,
+    leaseExpiresAt: Timestamp.fromMillis(nowMillis + LEASE_DURATION_MS),
+    ...(dispatchAttemptId ? { dispatchAttemptId } : {}),
+  };
+}
+
+function leaseMatches(current, lease) {
+  return Boolean(
+    current && lease.leaseOwner &&
+    current.status === lease.expectedStatus &&
+    current.leaseOwner === lease.leaseOwner &&
+    (!lease.dispatchAttemptId || current.dispatchAttemptId === lease.dispatchAttemptId),
+  );
+}
+
+function assertNotificationLease(snapshot, leaseOwner) {
+  const current = snapshot.data();
+  if (!leaseMatches(current, { expectedStatus: "Processing", leaseOwner }) ||
+      !(current.leaseExpiresAt?.toMillis?.() > Date.now())) {
+    throw requestError(409, "STALE_LEASE", "Notification lease expired or was reclaimed before delivery completed.");
+  }
+}
+
+async function persistNotificationResult(db, ref, leaseOwner, update) {
+  return db.runTransaction(async (transaction) => {
+    assertNotificationLease(await transaction.get(ref), leaseOwner);
+    transaction.update(ref, update);
+  });
+}
+
+async function persistLeaseFailure(db, ref, lease, update) {
+  return db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists || !leaseMatches(snapshot.data(), lease)) return false;
+    transaction.update(ref, update);
+    return true;
+  });
+}
+
+async function settleConsoleDeliveries(db, campaignDocs, deliverFn, dependencies, { returnUnconfirmed = false } = {}) {
+  const outcomes = await Promise.allSettled(
+    campaignDocs.map(async ({ ref, data }) => deliverFn(ref.id, data, dependencies)),
+  );
+  let firstError = null;
+  for (let index = 0; index < outcomes.length; index += 1) {
+    const outcome = outcomes[index];
+    if (outcome.status === "fulfilled") continue;
+    const error = outcome.reason;
+    const { ref, data } = campaignDocs[index];
+    const errorMessage = String(error?.message || "Campaign send failed").slice(0, 500);
+    try {
+      const recorded = await persistLeaseFailure(
+        db,
+        ref,
+        {
+          expectedStatus: "sending",
+          leaseOwner: data.leaseOwner,
+          dispatchAttemptId: data.dispatchAttemptId,
+        },
+        {
+          status: error?.code === "RECEIPT_UNCONFIRMED" ? "unconfirmed" : "failed",
+          errorMessage,
+          lastError: errorMessage,
+          completedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+          nextAttemptAt: null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+        },
+      );
+      // A durable unconfirmed result is reportable without replaying the send.
+      // Never acknowledge another attempt's receipt or a failed write.
+      if (returnUnconfirmed && recorded && error?.code === "RECEIPT_UNCONFIRMED") continue;
+    } catch (persistError) {
+      console.error(`[Campaigns] Could not persist failure for ${ref.id}:`, persistError.message);
+    }
+    if (!firstError) firstError = error;
+  }
+  if (firstError) throw firstError;
+}
+
+async function deliverNotification(notificationId, notificationData, dependencies = {}) {
+  if (needsProductionSendConfirmation(notificationData)) {
+    throw requestError(
+      409,
+      "PRODUCTION_CONFIRMATION_REQUIRED",
+      "Confirm the notification audience before sending this notification.",
+    );
+  }
+  const db = dependencies.db || getFirestore();
   const notificationRef = db.collection(NOTIFICATION_COLLECTION).doc(notificationId);
-  const tokens = await listActiveTokens(notificationData.audience);
+  const leaseOwner = notificationData.leaseOwner || null;
+  assertNotificationLease(await notificationRef.get(), leaseOwner);
+  let tokens;
+  try {
+    tokens = await (dependencies.listActiveTokens || listActiveTokens)(notificationData.audience);
+  } catch {
+    // Only this failure is known to precede every FCM call.
+    assertNotificationLease(await notificationRef.get(), leaseOwner);
+    throw requestError(503, "TOKEN_LOOKUP_FAILED", "Registered device lookup failed before dispatch.");
+  }
   if (tokens.length === 0) {
     const result = {
       targetCount: 0,
@@ -1249,7 +1355,7 @@ async function deliverNotification(notificationId, notificationData) {
       error: "No active registered tokens matched the selected audience.",
       errorCodes: {},
     };
-    await notificationRef.update({
+    await persistNotificationResult(db, notificationRef, leaseOwner, {
       status: "Failed",
       result,
       targetCount: 0,
@@ -1283,11 +1389,13 @@ async function deliverNotification(notificationId, notificationData) {
   let failedCount = 0;
   const deliveryBatches = [];
   let batchNumber = 0;
+  let uncertain = false;
 
-  for (const [groupKey, group] of grouped.entries()) {
+  batches: for (const [groupKey, group] of grouped.entries()) {
     const [role, language] = groupKey.split(":");
     const localized = getLocalizedCopy(notificationData.translations, language);
     for (let offset = 0; offset < group.length; offset += FCM_BATCH_SIZE) {
+      assertNotificationLease(await notificationRef.get(), leaseOwner);
       const current = group.slice(offset, offset + FCM_BATCH_SIZE);
       const data = {
         notification_id: notificationId,
@@ -1316,7 +1424,16 @@ async function deliverNotification(notificationId, notificationData) {
         },
       };
 
-      const sendResponse = await getMessaging().sendEachForMulticast(message);
+      let sendResponse;
+      try {
+        sendResponse = await (dependencies.messaging || getMessaging()).sendEachForMulticast(message);
+        if (sendResponse.responses.length !== current.length) throw new Error("Incomplete FCM response");
+      } catch {
+        assertNotificationLease(await notificationRef.get(), leaseOwner);
+        // Preserve known receipts from earlier batches. No automatic replay.
+        uncertain = true;
+        break batches;
+      }
       const errorCodes = {};
       const invalidTokens = [];
       let acceptedInBatch = 0;
@@ -1326,13 +1443,13 @@ async function deliverNotification(notificationId, notificationData) {
           acceptedInBatch += 1;
           return;
         }
-        failedInBatch += 1;
         const code = result.error?.code || "messaging/unknown-error";
+        if (isInvalidFcmTokenError(code) || isDefiniteFcmRejection(code)) failedInBatch += 1;
+        else uncertain = true;
         errorCodes[code] = (errorCodes[code] || 0) + 1;
         if (isInvalidFcmTokenError(code)) invalidTokens.push(current[index]);
       });
 
-      if (invalidTokens.length > 0) await saveInvalidTokens(invalidTokens);
       acceptedCount += acceptedInBatch;
       failedCount += failedInBatch;
 
@@ -1347,18 +1464,30 @@ async function deliverNotification(notificationId, notificationData) {
         invalidatedTokenCount: invalidTokens.length,
       };
       deliveryBatches.push(batchResult);
-      await notificationRef
-        .collection(DELIVERY_RESULTS_COLLECTION)
-        .doc(batchId)
-        .set({
+      // FCM is outside transactions. A transaction retry must only repeat writes.
+      // Chunk invalidations so even 500 rejected tokens fit the write budget.
+      for (let i = 0; i < invalidTokens.length; i += 450) {
+        await db.runTransaction(async tx => {
+          assertNotificationLease(await tx.get(notificationRef), leaseOwner);
+          await (dependencies.saveInvalidTokens || saveInvalidTokens)(invalidTokens.slice(i, i + 450), tx);
+        });
+      }
+      await db.runTransaction(async tx => {
+        assertNotificationLease(await tx.get(notificationRef), leaseOwner);
+        tx.set(notificationRef.collection(DELIVERY_RESULTS_COLLECTION).doc(batchId), {
           ...batchResult,
+          messageIds: sendResponse.responses.filter(r => r.success && r.messageId).map(r => r.messageId),
           createdAt: FieldValue.serverTimestamp(),
         });
+        // Keep long-running multicast deliveries recoverable between batches.
+        tx.update(notificationRef, { leaseExpiresAt: Timestamp.fromMillis(Date.now() + LEASE_DURATION_MS) });
+      });
       batchNumber += 1;
+      if (uncertain) break batches;
     }
   }
 
-  const status = classifySendResult(acceptedCount, failedCount);
+  const status = uncertain ? "unconfirmed" : classifySendResult(acceptedCount, failedCount);
   const result = {
     targetCount: tokens.length,
     acceptedCount,
@@ -1373,7 +1502,7 @@ async function deliverNotification(notificationId, notificationData) {
     acceptedMeansFcmAcceptedNotDeviceDelivery: true,
   };
 
-  await notificationRef.update({
+  await persistNotificationResult(db, notificationRef, leaseOwner, {
     status,
     result,
     targetCount: tokens.length,
@@ -1386,20 +1515,22 @@ async function deliverNotification(notificationId, notificationData) {
     sentAt: acceptedCount > 0 ? FieldValue.serverTimestamp() : null,
     completedAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
-    lastError: null,
+    lastError: uncertain ? "Batch acceptance uncertain. Check results before resending."
+      : failedCount ? "FCM rejected one or more tokens. Review batch errors." : null,
+    nextAttemptAt: null,
     leaseOwner: null,
     leaseExpiresAt: null,
   });
   return { status, ...result };
 }
 
-async function createNotification(body, admin) {
+async function createNotification(body, admin, db = getFirestore()) {
   const parsed = getNotificationBody(body);
   const deliveryType = body?.deliveryType;
   if (deliveryType !== "immediate" && deliveryType !== "scheduled") {
     throw requestError(400, "INVALID_DELIVERY_TYPE", "Choose immediate or scheduled delivery.");
   }
-  const confirmedProductionSend = body?.confirmedProductionSend === true;
+  const confirmedProductionSend = deliveryType === "scheduled" && body?.confirmedProductionSend === true;
   if (
     deliveryType === "scheduled" &&
     needsProductionSendConfirmation({
@@ -1410,7 +1541,7 @@ async function createNotification(body, admin) {
     throw requestError(
       409,
       "PRODUCTION_CONFIRMATION_REQUIRED",
-      "Confirm the production all-users send before scheduling this notification.",
+      "Confirm the notification audience before scheduling this notification.",
     );
   }
 
@@ -1436,7 +1567,7 @@ async function createNotification(body, admin) {
       : null;
   }
 
-  const ref = getFirestore().collection(NOTIFICATION_COLLECTION).doc();
+  const ref = db.collection(NOTIFICATION_COLLECTION).doc();
   const timestamp = FieldValue.serverTimestamp();
   const data = {
     notificationId: ref.id,
@@ -1470,20 +1601,23 @@ async function createNotification(body, admin) {
   return serializeNotification(ref.id, { ...data, createdAt: new Date(), updatedAt: new Date() });
 }
 
-async function countTopicAudience(topic) {
-  const collection = getFirestore().collection("fcm_tokens");
-  const [directTopics, topicArrays, subscribedTopicArrays] = await Promise.all([
-    collection.where("topic", "==", topic).get(),
-    collection.where("topics", "array-contains", topic).get(),
-    collection.where("subscribedTopics", "array-contains", topic).get(),
-  ]);
-  const matchingIds = new Set();
-  for (const snapshot of [directTopics, topicArrays, subscribedTopicArrays]) {
-    for (const document of snapshot.docs) {
-      if (document.data().active !== false) matchingIds.add(document.id);
-    }
+// Registrations describe installations, never membership or delivery.
+function registrationStats(documents) {
+  const byRole = Object.fromEntries([...SUPPORTED_ROLES].map(role => [role, 0]));
+  const byLanguage = Object.fromEntries([...SUPPORTED_LANGUAGES, "und"].map(lang => [lang, 0]));
+  const unique = new Map();
+  for (const doc of documents) {
+    const data = doc.data();
+    if (data.active !== true || !data.userId || !validDeviceToken(data.fcmToken) ||
+        !SUPPORTED_ROLES.has(data.role)) continue;
+    const key = hashToken(data.fcmToken);
+    if (!unique.has(key) || doc.id === key) unique.set(key, data);
   }
-  return matchingIds.size;
+  for (const data of unique.values()) {
+    byRole[data.role]++;
+    byLanguage[deviceLanguage(data.preferredLanguage) || "und"]++;
+  }
+  return { active: unique.size, byRole, byLanguage };
 }
 
 function createCampaignFcmMessage(id, campaign) {
@@ -1507,6 +1641,7 @@ function createCampaignFcmMessage(id, campaign) {
   };
   return {
     topic: campaign.targetTopic,
+    fcmOptions: { analyticsLabel: `ih_${hashToken(id).slice(0, 20)}` },
     notification,
     data: Object.fromEntries(
       Object.entries(data).map(([key, value]) => [key, String(value)]),
@@ -1518,52 +1653,68 @@ function createCampaignFcmMessage(id, campaign) {
   };
 }
 
-async function deliverCampaign(notificationId, campaignData) {
-  const ref = getFirestore().collection(NOTIFICATION_COLLECTION).doc(notificationId);
-  const message = createCampaignFcmMessage(notificationId, campaignData);
-  try {
-    const estimatedAudience = await countTopicAudience(campaignData.targetTopic);
-    const fcmMessageId = await getMessaging().send(message);
-    const result = {
-      status: "sent",
-      sendsCount: null,
-      successCount: null,
-      failureCount: 0,
-      estimatedAudience,
-      fcmMessageId,
-      rawFcmJson: message,
-      sentAt: FieldValue.serverTimestamp(),
-      completedAt: FieldValue.serverTimestamp(),
-      lastError: null,
-      errorMessage: null,
-      updatedAt: FieldValue.serverTimestamp(),
-      // FCM does not report impressions; a future BigQuery export is required for that metric.
-      impressionsCount: null,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-    };
-    await ref.update(result);
-    return result;
-  } catch (error) {
-    const failure = {
-      status: "failed",
-      sendsCount: null,
-      successCount: null,
-      failureCount: 1,
-      estimatedAudience: null,
-      fcmMessageId: null,
-      rawFcmJson: message,
-      lastError: String(error.message || "Campaign send failed").slice(0, 500),
-      errorMessage: String(error.message || "Campaign send failed").slice(0, 500),
-      completedAt: FieldValue.serverTimestamp(),
-      updatedAt: FieldValue.serverTimestamp(),
-      impressionsCount: null,
-      leaseOwner: null,
-      leaseExpiresAt: null,
-    };
-    await ref.update(failure);
-    return failure;
+function isDefiniteFcmRejection(code) {
+  return /^messaging\/(invalid-|mismatched-|authentication-error|third-party-auth-error|payload-size-limit-exceeded|topics-message-rate-exceeded|message-rate-exceeded)/.test(code || "");
+}
+
+async function deliverCampaign(notificationId, campaignData, dependencies = {}) {
+  if (campaignData.confirmedProductionSend !== true) {
+    throw requestError(409, "CONFIRMATION_REQUIRED", "Confirm the campaign audience before sending.");
   }
+  const db = dependencies.db || getFirestore();
+  const ref = db.collection(NOTIFICATION_COLLECTION).doc(notificationId);
+  const message = createCampaignFcmMessage(notificationId, campaignData);
+  // The Admin SDK does not return a topic subscriber count.
+  const estimatedAudience = null;
+  let status = "sent";
+  let fcmMessageId = null;
+  let errorMessage = null;
+  try {
+    fcmMessageId = await (dependencies.messaging || getMessaging()).send(message);
+    if (!fcmMessageId) throw new Error("FCM returned no message ID.");
+  } catch (error) {
+    // A transport error can occur after FCM commits a fanout. Never replay it.
+    const rejected = isDefiniteFcmRejection(error.code);
+    status = rejected ? "failed" : "unconfirmed";
+    errorMessage = String(error.message || "FCM send failed").slice(0, 500);
+    if (!rejected) errorMessage = "FCM acceptance unknown. Verify before resending. " + errorMessage;
+  }
+  const timestamp = FieldValue.serverTimestamp();
+  const result = {
+    status, fcmMessageId, estimatedAudience, errorMessage, lastError: errorMessage,
+    analyticsLabel: message.fcmOptions.analyticsLabel,
+    rawFcmJson: message,
+    sendsCount: null, successCount: null, impressionsCount: null,
+    failureCount: status === "failed" ? 1 : 0,
+    sentAt: fcmMessageId ? timestamp : null,
+    completedAt: timestamp, updatedAt: timestamp,
+    nextAttemptAt: null, leaseOwner: null, leaseExpiresAt: null,
+  };
+  async function saveReceipt() {
+    if (!campaignData.dispatchAttemptId) return ref.update(result);
+    return db.runTransaction(async tx => {
+      const current = (await tx.get(ref)).data();
+      if (current?.status !== "sending" ||
+          current.leaseOwner !== campaignData.leaseOwner ||
+          current.dispatchAttemptId !== campaignData.dispatchAttemptId) {
+        throw new Error("Dispatch claim changed");
+      }
+      tx.update(ref, result);
+    });
+  }
+  // Retry only the receipt write. A write failure is not an FCM rejection.
+  try {
+    await saveReceipt();
+  } catch {
+    try {
+      await saveReceipt();
+    } catch {
+      console.error("[Campaigns] Receipt persistence failed", notificationId, status, fcmMessageId);
+      throw requestError(503, "RECEIPT_UNCONFIRMED",
+        "Campaign receipt could not be saved. Check FCM before resending.");
+    }
+  }
+  return result;
 }
 
 function buildCampaignDocument(parsed, variant, ref, groupId, admin, timestamp, existing = {}) {
@@ -1576,6 +1727,10 @@ function buildCampaignDocument(parsed, variant, ref, groupId, admin, timestamp, 
     (parsed.action === "draft" && parsed.deliveryType === "scheduled")
     ? "scheduled"
     : "immediate";
+  const sending = status === "sending";
+  const lease = sending
+    ? createLeaseFields(Date.now(), undefined, crypto.randomUUID())
+    : { leaseOwner: null, leaseExpiresAt: null, dispatchAttemptId: null };
   return {
     ...existing,
     campaignType: "console",
@@ -1624,16 +1779,16 @@ function buildCampaignDocument(parsed, variant, ref, groupId, admin, timestamp, 
     completedAt: parsed.action === "publish" ? null : existing.completedAt ?? null,
     lastError: parsed.action === "publish" ? null : existing.lastError ?? null,
     errorMessage: parsed.action === "publish" ? null : existing.errorMessage ?? null,
-    leaseOwner: null,
-    leaseExpiresAt: null,
+    processingStartedAt: sending ? timestamp : existing.processingStartedAt ?? null,
+    ...lease,
   };
 }
 
 async function updateCampaignGroup(parsed, admin, db, timestamp) {
   const groupId = parsed.groupId;
   const collection = db.collection(NOTIFICATION_COLLECTION);
-  const resultRefs = [];
-  await db.runTransaction(async (transaction) => {
+  const campaignDocs = await db.runTransaction(async (transaction) => {
+    const docs = [];
     const snapshot = await transaction.get(collection.where("groupId", "==", groupId));
     const existingDocs = snapshot.docs.filter((doc) => doc.data().campaignType === "console");
     if (existingDocs.length === 0) {
@@ -1670,11 +1825,33 @@ async function updateCampaignGroup(parsed, admin, db, timestamp) {
       );
       if (existingDoc) transaction.update(ref, data);
       else transaction.create(ref, data);
-      resultRefs.push(ref);
+      docs.push({ ref, data });
     });
     unusedDocs.forEach((doc) => transaction.delete(doc.ref));
+    return docs;
   });
-  return { groupId, campaignRefs: resultRefs };
+  return { groupId, campaignRefs: campaignDocs.map((doc) => doc.ref), campaignDocs };
+}
+
+// Atomic batch.create on the first variant arbitrates concurrent submissions.
+// Never resend on an ambiguous HTTP retry, even when the original receipt is lost.
+function submissionRef(collection, admin, requestId) {
+  if (requestId == null) return collection.doc(); // Legacy clients
+  if (typeof requestId !== "string" || !/^[a-f0-9-]{36}$/i.test(requestId)) {
+    throw requestError(400, "INVALID_REQUEST_ID", "Invalid campaign submission identifier.");
+  }
+  return collection.doc(hashToken(JSON.stringify([admin.uid, requestId])));
+}
+
+async function commitSubmission(batch) {
+  try {
+    await batch.commit();
+  } catch (error) {
+    if (error.code === 6 || error.code === "already-exists") {
+      throw requestError(409, "DUPLICATE_SUBMISSION", "Submission already recorded. Check campaign history before retrying.");
+    }
+    throw error;
+  }
 }
 
 async function createCampaigns(body, admin, dependencies = {}) {
@@ -1684,34 +1861,32 @@ async function createCampaigns(body, admin, dependencies = {}) {
   const timestamp = dependencies.serverTimestamp || FieldValue.serverTimestamp();
   const groupId = parsed.groupId || crypto.randomUUID();
   let campaignRefs;
+  let campaignDocs;
 
   if (parsed.groupId) {
     const updated = await updateCampaignGroup(parsed, admin, db, timestamp);
     campaignRefs = updated.campaignRefs;
+    campaignDocs = updated.campaignDocs;
   } else {
     const collection = db.collection(NOTIFICATION_COLLECTION);
-    campaignRefs = parsed.variants.map(() => collection.doc());
+    campaignRefs = parsed.variants.map((_, i) =>
+      i === 0 ? submissionRef(collection, admin, body.requestId) : collection.doc());
+    campaignDocs = parsed.variants.map((variant, index) => ({
+      ref: campaignRefs[index],
+      data: buildCampaignDocument(parsed, variant, campaignRefs[index], groupId, admin, timestamp),
+    }));
     const batch = db.batch();
-    parsed.variants.forEach((variant, index) => {
-      batch.create(
-        campaignRefs[index],
-        buildCampaignDocument(parsed, variant, campaignRefs[index], groupId, admin, timestamp),
-      );
-    });
-    await batch.commit();
+    campaignDocs.forEach(({ ref, data }) => batch.create(ref, data));
+    await commitSubmission(batch);
   }
 
   if (parsed.action === "publish") {
-    await Promise.all(
-      parsed.variants.map((_, index) =>
-        (dependencies.deliverCampaign || deliverCampaign)(campaignRefs[index].id, {
-          ...parsed.variants[index],
-          targetTopic: parsed.variants[index].targetTopic,
-          customData: parsed.customData,
-          channelId: parsed.channelId,
-          soundEnabled: parsed.soundEnabled,
-        }),
-      ),
+    await settleConsoleDeliveries(
+      db,
+      campaignDocs,
+      dependencies.deliverCampaign || deliverCampaign,
+      dependencies,
+      { returnUnconfirmed: true },
     );
   }
 
@@ -1726,7 +1901,7 @@ async function createCampaigns(body, admin, dependencies = {}) {
 
 async function sendTestCampaign(body, dependencies = {}) {
   const token = typeof body?.token === "string" ? body.token.trim() : "";
-  if (token.length < 20 || token.length > 4096 || /\s/.test(token)) {
+  if (!validDeviceToken(token)) {
     throw requestError(400, "INVALID_TOKEN", "Enter a valid single FCM registration token.");
   }
   const title = normalizeText(body?.title, "Title", MAX_TITLE_LENGTH);
@@ -1781,9 +1956,17 @@ async function duplicateCampaign(
   const sources = groupSnapshot?.docs.length
     ? groupSnapshot.docs
       .map((doc) => ({ id: doc.id, data: doc.data() }))
-      .sort((left, right) => ["en", "hi", "ta"].indexOf(left.data.language) -
-        ["en", "hi", "ta"].indexOf(right.data.language))
+      .sort((left, right) => [...SUPPORTED_LANGUAGES].indexOf(left.data.language) -
+        [...SUPPORTED_LANGUAGES].indexOf(right.data.language))
     : [{ id: snapshot.id, data: original }];
+  if (sendAgain && isConsoleCampaign &&
+      new Set(sources.map(({ data }) => data.targetTopic)).size !== sources.length) {
+    throw requestError(409, "DUPLICATE_TOPIC", "This group targets the same topic more than once.");
+  }
+  if (sendAgain && sources.some(({ data }) =>
+    ["sending", "Processing", "scheduled", "Scheduled", "unconfirmed"].includes(data.status))) {
+    throw requestError(409, "SEND_NOT_ALLOWED", "Review the campaign group before starting another send.");
+  }
   if (sendAgain && sources.some(({ data }) => needsProductionSendConfirmation({
     ...data,
     confirmedProductionSend: productionConfirmed,
@@ -1791,14 +1974,18 @@ async function duplicateCampaign(
     throw requestError(
       409,
       "PRODUCTION_CONFIRMATION_REQUIRED",
-      "Confirm the production all-users send before sending this campaign again.",
+      "Confirm the entire campaign audience before sending again.",
     );
   }
 
   const groupId = crypto.randomUUID();
   const timestamp = FieldValue.serverTimestamp();
-  const copies = sources.map(({ data }) => {
-    const ref = db.collection(NOTIFICATION_COLLECTION).doc();
+  const copies = sources.map(({ data }, i) => {
+    const ref = submissionRef(db.collection(NOTIFICATION_COLLECTION), admin,
+      i === 0 && sendAgain ? dependencies.requestId : undefined);
+    const lease = sendAgain
+      ? createLeaseFields(Date.now(), undefined, isConsoleCampaign ? crypto.randomUUID() : undefined)
+      : { leaseOwner: null, leaseExpiresAt: null };
     return {
       ref,
       data: {
@@ -1821,14 +2008,16 @@ async function duplicateCampaign(
         impressionsCount: null,
         fcmMessageId: null,
         rawFcmJson: null,
+        analyticsLabel: null,
+        dispatchAttemptId: null,
         sentAt: null,
         completedAt: null,
         cancelledAt: null,
         attemptCount: 0,
         lastError: null,
         errorMessage: null,
-        leaseOwner: null,
-        leaseExpiresAt: null,
+        processingStartedAt: sendAgain ? timestamp : null,
+        ...lease,
         createdBy: { uid: admin.uid, email: admin.email || "" },
         createdAt: timestamp,
         updatedAt: timestamp,
@@ -1837,16 +2026,26 @@ async function duplicateCampaign(
   });
   const batch = db.batch();
   copies.forEach(({ ref, data }) => batch.create(ref, data));
-  await batch.commit();
+  await commitSubmission(batch);
   if (sendAgain) {
-    await Promise.all(copies.map(({ ref, data }) =>
-      isConsoleCampaign
-        ? (dependencies.deliverCampaign || deliverCampaign)(ref.id, data)
-        : (dependencies.deliverNotification || deliverNotification)(ref.id, data),
-    ));
+    if (isConsoleCampaign) {
+      await settleConsoleDeliveries(
+        db,
+        copies,
+        dependencies.deliverCampaign || deliverCampaign,
+        { db, ...dependencies },
+      );
+    } else {
+      await Promise.all(copies.map(({ ref, data }) =>
+        (dependencies.deliverNotification || deliverNotification)(ref.id, data, { db, ...dependencies }),
+      ));
+    }
   }
-  const saved = await copies[0].ref.get();
-  return serializeCampaign(copies[0].ref.id, saved.data());
+  const saved = await Promise.all(copies.map(({ ref }) => ref.get()));
+  return {
+    ...serializeCampaign(copies[0].ref.id, saved[0].data()),
+    copyStatuses: saved.map((snapshot) => snapshot.data().status),
+  };
 }
 
 async function deleteCampaign(notificationId, db = getFirestore()) {
@@ -1914,59 +2113,76 @@ async function cancelCampaign(notificationId, db = getFirestore()) {
   });
 }
 
-async function beginImmediateSend(notificationId, productionConfirmed = false) {
-  const ref = getFirestore().collection(NOTIFICATION_COLLECTION).doc(notificationId);
-  return getFirestore().runTransaction(async (transaction) => {
+async function beginImmediateSend(notificationId, productionConfirmed = false, db = getFirestore()) {
+  const ref = db.collection(NOTIFICATION_COLLECTION).doc(notificationId);
+  return db.runTransaction(async (transaction) => {
     const snapshot = await transaction.get(ref);
     if (!snapshot.exists) throw requestError(404, "NOT_FOUND", "Notification was not found.");
     const data = snapshot.data();
     if (
       needsProductionSendConfirmation({
         ...data,
-        confirmedProductionSend:
-          data.confirmedProductionSend === true || productionConfirmed,
+        confirmedProductionSend: productionConfirmed,
       })
     ) {
       throw requestError(
         409,
         "PRODUCTION_CONFIRMATION_REQUIRED",
-        "Confirm the production all-users send before sending this notification.",
+        "Confirm the notification audience before sending this notification.",
       );
     }
     if (data.deliveryType !== "immediate" || data.status !== "Draft") {
       throw requestError(409, "INVALID_STATUS", "Only an unsent immediate notification can be sent.");
     }
+    const lease = createLeaseFields();
     transaction.update(ref, {
       status: "Processing",
+      confirmedProductionSend: productionConfirmed,
       attemptCount: FieldValue.increment(1),
       processingStartedAt: FieldValue.serverTimestamp(),
+      ...lease,
       updatedAt: FieldValue.serverTimestamp(),
     });
-    return data;
+    return { ...data, status: "Processing", confirmedProductionSend: productionConfirmed, ...lease };
   });
 }
 
+// Keep the indexed path fast. During index creation, narrow by status first
+// and apply the same cutoff and ordering before limiting the candidate list.
+async function dueDocuments(collection, status, field, cutoff, limit, logger = console) {
+  const byStatus = collection.where("status", "==", status);
+  try {
+    return await byStatus.where(field, "<=", cutoff).orderBy(field, "asc").limit(limit).get();
+  } catch (error) {
+    if (error.code !== 9 || !/requires an index/i.test(error.message)) throw error;
+    logger.warn?.(`[Scheduler] Missing status + ${field} index for ${status}. Using status scan.`, error.message);
+    const snapshot = await byStatus.get();
+    const dueTime = (doc) => doc.data()[field]?.toMillis?.() ?? Infinity;
+    const docs = snapshot.docs
+      .filter((doc) => dueTime(doc) <= cutoff.toMillis())
+      .sort((a, b) => dueTime(a) - dueTime(b))
+      .slice(0, limit);
+    return { docs };
+  }
+}
+
 async function runDueCampaigns(limit = 50, dependencies = {}) {
+  requireLocalSchedulerEnabled();
+  return processDueCampaigns(limit, dependencies);
+}
+
+// Private workers are reached only through the local guard or authenticated HTTP handler.
+async function processDueCampaigns(limit, dependencies) {
   const db = dependencies.db || getFirestore();
   const now = dependencies.now || Timestamp.now();
   const collection = db.collection(NOTIFICATION_COLLECTION);
-  const stuckBefore = Timestamp.fromMillis(now.toMillis() - 5 * 60 * 1000);
+  const stuckBefore = Timestamp.fromMillis(now.toMillis() - LEASE_DURATION_MS);
   let scheduled;
   let stuck;
   try {
     [scheduled, stuck] = await Promise.all([
-      collection
-        .where("status", "==", "scheduled")
-        .where("scheduledAt", "<=", now)
-        .orderBy("scheduledAt", "asc")
-        .limit(limit)
-        .get(),
-      collection
-        .where("status", "==", "sending")
-        .where("updatedAt", "<=", stuckBefore)
-        .orderBy("updatedAt", "asc")
-        .limit(limit)
-        .get(),
+      dueDocuments(collection, "scheduled", "scheduledAt", now, limit, dependencies.logger),
+      dueDocuments(collection, "sending", "updatedAt", stuckBefore, limit, dependencies.logger),
     ]);
   } catch (error) {
     const indexLink = String(error.message || "").match(/https:\/\/console\.firebase\.google\.com\/\S+/)?.[0];
@@ -1982,6 +2198,7 @@ async function runDueCampaigns(limit = 50, dependencies = {}) {
     candidates.set(doc.id, { id: doc.id, ref: doc.ref, data: doc.data() });
   }
 
+  const owner = crypto.randomUUID();
   const selectedCandidates = [...candidates.values()].slice(0, limit);
   const result = await processCampaignCandidates(selectedCandidates, {
     now: now.toMillis(),
@@ -1990,6 +2207,7 @@ async function runDueCampaigns(limit = 50, dependencies = {}) {
       const snapshot = await transaction.get(candidate.ref);
       if (!snapshot.exists) return { type: "skipped" };
       const data = snapshot.data();
+      if (needsProductionSendConfirmation(data)) return { type: "skipped" };
       const timestamp = Timestamp.fromMillis(claimTime);
       if (data.status === "scheduled") {
         if (!(data.scheduledAt instanceof Timestamp)) {
@@ -2024,38 +2242,40 @@ async function runDueCampaigns(limit = 50, dependencies = {}) {
           });
           return { type: "missed", errorMessage };
         }
-        if (needsProductionSendConfirmation(data)) {
-          const errorMessage = "Production all-users confirmation is required before sending.";
-          transaction.update(candidate.ref, {
-            status: "failed",
-            errorMessage,
-            lastError: errorMessage,
-            completedAt: timestamp,
-            updatedAt: timestamp,
-            nextAttemptAt: null,
-          });
-          return { type: "missed", errorMessage };
+        if (data.targetType === "topic" && data.groupId) {
+          const siblings = await transaction.get(collection.where("groupId", "==", data.groupId));
+          if (siblings.docs.some(doc => doc.id !== candidate.id && doc.data().targetTopic === data.targetTopic)) {
+            const errorMessage = "Multiple copies target the same topic. Review the campaign group.";
+            transaction.update(candidate.ref, { status: "failed", errorMessage, lastError: errorMessage,
+              updatedAt: timestamp, completedAt: timestamp, nextAttemptAt: null });
+            return { type: "missed", errorMessage };
+          }
         }
+        const lease = createLeaseFields(claimTime, owner, crypto.randomUUID());
         transaction.update(candidate.ref, {
           status: "sending",
           attemptCount: FieldValue.increment(1),
           processingStartedAt: timestamp,
-          leaseExpiresAt: Timestamp.fromMillis(claimTime + 5 * 60 * 1000),
+          ...lease,
           updatedAt: timestamp,
         });
-        return { type: "claimed", data };
+        return { type: "claimed", data: { ...data, ...lease } };
       }
 
+      // A stale query snapshot must not override a renewed or replaced claim.
+      if (data.leaseOwner !== candidate.data.leaseOwner ||
+          data.dispatchAttemptId !== candidate.data.dispatchAttemptId ||
+          data.leaseExpiresAt?.toMillis?.() > claimTime) return { type: "skipped" };
       const updatedMillis = data.updatedAt?.toMillis?.() ??
         new Date(data.updatedAt || data.processingStartedAt || 0).getTime();
       if (
         data.status === "sending" &&
         Number.isFinite(updatedMillis) &&
-        claimTime - updatedMillis >= 5 * 60 * 1000
+        claimTime - updatedMillis >= LEASE_DURATION_MS
       ) {
-        const errorMessage = "Send interrupted: no completion was recorded within 5 minutes.";
+        const errorMessage = "No receipt after 5 minutes. Check FCM before resending.";
         transaction.update(candidate.ref, {
-          status: "failed",
+          status: "unconfirmed",
           errorMessage,
           lastError: errorMessage,
           completedAt: timestamp,
@@ -2073,63 +2293,34 @@ async function runDueCampaigns(limit = 50, dependencies = {}) {
       data,
     ),
     onError: async (candidate, error, phase) => {
+      // Never overwrite a concurrent claim, edit or cancellation.
+      if (phase === "claim") return;
       const errorMessage = String(error.message || "Campaign send failed").slice(0, 500);
-      const failure = {
-        status: "failed",
-        errorMessage,
-        lastError: errorMessage,
-        completedAt: Timestamp.now(),
-        updatedAt: Timestamp.now(),
-        nextAttemptAt: null,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-      };
-      try {
-        await db.runTransaction(async (transaction) => {
-          const snapshot = await transaction.get(candidate.ref);
-          if (!snapshot.exists) return;
-          const status = snapshot.data().status;
-          if (status === "sending" || (phase === "claim" && status === "scheduled")) {
-            transaction.update(candidate.ref, failure);
-          }
-        });
-      } catch (transactionError) {
-        (dependencies.logger || console).error(
-          `[CampaignScheduler] Failure transaction failed for ${candidate.id}:`,
-          transactionError.message,
-        );
-        const snapshot = await candidate.ref.get();
-        if (!snapshot.exists) return;
-        const status = snapshot.data().status;
-        if (status === "sending" || (phase === "claim" && status === "scheduled")) {
-          await candidate.ref.update(failure);
-        }
-      }
+      await persistLeaseFailure(
+        db,
+        candidate.ref,
+        { expectedStatus: "sending", leaseOwner: owner },
+        {
+          status: error.code === "RECEIPT_UNCONFIRMED" ? "unconfirmed" : "failed",
+          errorMessage, lastError: errorMessage, completedAt: Timestamp.now(),
+          updatedAt: Timestamp.now(), nextAttemptAt: null, leaseOwner: null, leaseExpiresAt: null,
+        },
+      );
     },
   });
   return { ...result, ids: selectedCandidates.map((candidate) => candidate.id) };
 }
 
-async function runDueNotifications(limit = 50) {
-  const db = getFirestore();
+async function runDueNotifications(limit, dependencies) {
+  const db = dependencies.db || getFirestore();
   const now = Timestamp.now();
   const collection = db.collection(NOTIFICATION_COLLECTION);
   let scheduled;
   let expiredProcessing;
   try {
     [scheduled, expiredProcessing] = await Promise.all([
-      collection
-        .where("status", "==", "Scheduled")
-        .where("nextAttemptAt", "<=", now)
-        .orderBy("nextAttemptAt", "asc")
-        .limit(limit)
-        .get(),
-      collection
-        .where("status", "==", "Processing")
-        .where("leaseExpiresAt", "<=", now)
-        .orderBy("leaseExpiresAt", "asc")
-        .limit(limit)
-        .get(),
+      dueDocuments(collection, "Scheduled", "nextAttemptAt", now, limit),
+      dueDocuments(collection, "Processing", "leaseExpiresAt", now, limit),
     ]);
   } catch (error) {
     const indexLink = String(error.message || "").match(/https:\/\/console\.firebase\.google\.com\/\S+/)?.[0];
@@ -2143,7 +2334,9 @@ async function runDueNotifications(limit = 50) {
   const candidates = new Map();
   for (const doc of [...scheduled.docs, ...expiredProcessing.docs]) candidates.set(doc.id, doc.ref);
 
+  let unconfirmed = 0;
   let processed = 0;
+  let sent = 0;
   let retryScheduled = 0;
   let failed = 0;
   const owner = crypto.randomUUID();
@@ -2164,17 +2357,14 @@ async function runDueNotifications(limit = 50) {
           data.leaseExpiresAt &&
           data.leaseExpiresAt.toMillis() <= currentTime.toMillis();
         if (!scheduledDue && !processingExpired) return null;
-        if (needsProductionSendConfirmation(data)) {
+        if (needsProductionSendConfirmation(data)) return null;
+        // A crashed legacy worker may already have submitted part of a batch.
+        if (processingExpired) {
           transaction.update(ref, {
-            status: "Failed",
-            lastError: "Production all-users confirmation is required before sending.",
-            completedAt: FieldValue.serverTimestamp(),
-            updatedAt: FieldValue.serverTimestamp(),
-            nextAttemptAt: null,
-            leaseOwner: null,
-            leaseExpiresAt: null,
+            status: "unconfirmed", lastError: "Dispatch lease expired. Check FCM before resending.",
+            leaseOwner: null, leaseExpiresAt: null, updatedAt: FieldValue.serverTimestamp(),
           });
-          return { productionBlocked: true };
+          return { unconfirmed: true };
         }
 
         const attempts = Number(data.attemptCount) || 0;
@@ -2190,15 +2380,15 @@ async function runDueNotifications(limit = 50) {
           return { exhausted: true };
         }
 
+        const lease = createLeaseFields(Date.now(), owner);
         transaction.update(ref, {
           status: "Processing",
           attemptCount: FieldValue.increment(1),
           processingStartedAt: FieldValue.serverTimestamp(),
-          leaseOwner: owner,
-          leaseExpiresAt: Timestamp.fromMillis(Date.now() + 5 * 60 * 1000),
+          ...lease,
           updatedAt: FieldValue.serverTimestamp(),
         });
-        return { ...data, attemptCount: attempts + 1 };
+        return { ...data, attemptCount: attempts + 1, ...lease };
       });
     } catch (error) {
       console.error("[PushNotifications] Could not claim scheduled notification:", error.message);
@@ -2206,37 +2396,53 @@ async function runDueNotifications(limit = 50) {
     }
 
     if (!claimedData) continue;
-    if (claimedData.productionBlocked) {
-      failed += 1;
-      continue;
-    }
+    if (claimedData.unconfirmed) { unconfirmed += 1; continue; }
     if (claimedData.exhausted) {
       failed += 1;
       continue;
     }
 
     try {
-      if (claimedData.campaignType === "console") {
-        await deliverCampaign(notificationId, claimedData);
-      } else {
-        await deliverNotification(notificationId, claimedData);
-      }
+      const delivery = claimedData.campaignType === "console"
+        ? await (dependencies.deliverCampaign || deliverCampaign)(notificationId, claimedData)
+        : await (dependencies.deliverNotification || deliverNotification)(notificationId, claimedData, dependencies);
       processed += 1;
+      if (delivery.status === "sent" || delivery.status === "Sent") sent += 1;
+      else if (delivery.status === "unconfirmed") unconfirmed += 1;
+      else failed += 1;
     } catch (error) {
+      if (claimedData.campaignType === "console" || error.code !== "TOKEN_LOOKUP_FAILED") {
+        unconfirmed += 1;
+        await persistLeaseFailure(
+          db,
+          ref,
+          { expectedStatus: "Processing", leaseOwner: owner },
+          {
+            status: "unconfirmed", lastError: "Missing receipt. Review batch results before resending.",
+            nextAttemptAt: null, leaseOwner: null, leaseExpiresAt: null, updatedAt: FieldValue.serverTimestamp(),
+          },
+        );
+        continue;
+      }
       const attempts = Number(claimedData.attemptCount) || 1;
       const terminal = attempts >= MAX_SCHEDULE_ATTEMPTS;
       const retryMinutes = Math.min(60, 2 ** attempts);
-      await ref.update({
-        status: terminal ? "Failed" : "Scheduled",
-        nextAttemptAt: terminal
-          ? null
-          : Timestamp.fromMillis(Date.now() + retryMinutes * 60 * 1000),
-        lastError: String(error.message || "Notification sending failed").slice(0, 500),
-        completedAt: terminal ? FieldValue.serverTimestamp() : null,
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        updatedAt: FieldValue.serverTimestamp(),
-      });
+      await persistLeaseFailure(
+        db,
+        ref,
+        { expectedStatus: "Processing", leaseOwner: owner },
+        {
+          status: terminal ? "Failed" : "Scheduled",
+          nextAttemptAt: terminal
+            ? null
+            : Timestamp.fromMillis(Date.now() + retryMinutes * 60 * 1000),
+          lastError: String(error.message || "Notification sending failed").slice(0, 500),
+          completedAt: terminal ? FieldValue.serverTimestamp() : null,
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+      );
       if (terminal) failed += 1;
       else retryScheduled += 1;
       console.error(`[PushNotifications] Scheduled send attempt ${attempts} failed:`, error.message);
@@ -2245,6 +2451,8 @@ async function runDueNotifications(limit = 50) {
   return {
     found: candidates.size,
     processed,
+    unconfirmed,
+    sent,
     retryScheduled,
     failed,
     ids: [...candidates.keys()],
@@ -2253,9 +2461,14 @@ async function runDueNotifications(limit = 50) {
 }
 
 async function runLocalNotificationScheduler() {
+  requireLocalSchedulerEnabled();
+  return dispatchDueNotifications();
+}
+
+async function dispatchDueNotifications(dependencies = {}) {
   const results = await Promise.allSettled([
-    runDueCampaigns(),
-    runDueNotifications(),
+    processDueCampaigns(50, dependencies),
+    runDueNotifications(50, dependencies),
   ]);
   const [campaignRun, notificationRun] = results;
   const campaigns = campaignRun.status === "fulfilled"
@@ -2263,7 +2476,7 @@ async function runLocalNotificationScheduler() {
     : { found: 0, sent: 0, failed: 0, ids: [], errors: [] };
   const notifications = notificationRun.status === "fulfilled"
     ? notificationRun.value
-    : { found: 0, processed: 0, failed: 0, ids: [], errors: [] };
+    : { found: 0, processed: 0, sent: 0, failed: 0, ids: [], errors: [] };
   const errors = results.flatMap((result) =>
     result.status === "rejected"
       ? [String(result.reason?.message || result.reason || "Scheduler query failed")]
@@ -2271,7 +2484,9 @@ async function runLocalNotificationScheduler() {
   );
   return {
     found: campaigns.found + notifications.found,
-    sent: campaigns.sent + notifications.processed,
+    queryFailed: results.some((result) => result.status === "rejected"),
+    sent: campaigns.sent + notifications.sent,
+    unconfirmed: (campaigns.unconfirmed || 0) + (notifications.unconfirmed || 0),
     failed: campaigns.failed + notifications.failed,
     ids: [...(campaigns.ids || []), ...(notifications.ids || [])],
     errors,
@@ -2280,9 +2495,9 @@ async function runLocalNotificationScheduler() {
   };
 }
 
-function createNotificationApi(app) {
+function createNotificationApi(app, { schedulerDependencies, mobileDependencies = {} } = {}) {
   const adminOnly = authenticateAdmin;
-  const mobileOnly = authenticateMobileUser;
+  const mobileOnly = (req, res, next) => authenticateMobileUser(req, res, next, mobileDependencies.auth);
 
   app.post("/api/campaigns/run-scheduler", adminOnly, async (_req, res) => {
     if (
@@ -2326,7 +2541,7 @@ function createNotificationApi(app) {
         : 25;
       const requestedStatus = typeof req.query.status === "string" ? req.query.status : "All";
       const validCampaignStatuses = new Set([
-        "All", "Draft", "Scheduled", "Sending", "Completed", "Failed", "Cancelled",
+        "All", "Draft", "Scheduled", "Sending", "Completed", "Failed", "Cancelled", "Unconfirmed",
       ]);
       if (!validCampaignStatuses.has(requestedStatus)) {
         return res.status(400).json({
@@ -2414,16 +2629,19 @@ function createNotificationApi(app) {
 
   app.get("/api/campaigns/reports", adminOnly, async (_req, res) => {
     try {
-      const snapshot = await getFirestore()
-        .collection(NOTIFICATION_COLLECTION)
-        .get();
+      const db = getFirestore();
+      const [snapshot, devices] = await Promise.all([
+        db.collection(NOTIFICATION_COLLECTION).get(),
+        db.collection(TOKEN_COLLECTION).where("active", "==", true)
+          .select("active", "userId", "role", "preferredLanguage", "fcmToken").get(),
+      ]);
       const campaigns = snapshot.docs.map((doc) => serializeCampaign(doc.id, doc.data()));
       const report = campaigns.reduce((totals, campaign) => {
         const status = campaignStatusLabel(campaign.status);
         totals.total += 1;
         totals[status.toLowerCase()] = (totals[status.toLowerCase()] || 0) + 1;
+        if (campaign.fcmMessageId && status === "Completed") totals.acceptedTopics += 1;
         totals.sendsCount += Number(campaign.sendsCount) || 0;
-        totals.estimatedAudience += Number(campaign.estimatedAudience) || 0;
         totals.failureCount += Number(campaign.failureCount) || 0;
         return totals;
       }, {
@@ -2432,10 +2650,13 @@ function createNotificationApi(app) {
         scheduled: 0,
         sending: 0,
         completed: 0,
+        acceptedTopics: 0,
+        unconfirmed: 0,
         failed: 0,
         cancelled: 0,
         sendsCount: 0,
-        estimatedAudience: 0,
+        registrations: registrationStats(devices.docs),
+        estimatedAudience: null,
         failureCount: 0,
       });
       return res.json({ success: true, report });
@@ -2542,6 +2763,8 @@ function createNotificationApi(app) {
         req.notificationAdmin,
         true,
         req.body?.confirmedProductionSend === true,
+        getFirestore(),
+        { requestId: req.body?.requestId },
       );
       return res.json({ success: true, campaign });
     } catch (error) {
@@ -2623,7 +2846,11 @@ function createNotificationApi(app) {
 
   app.post("/api/admin/push-notifications", adminOnly, async (req, res) => {
     try {
-      const notification = await createNotification(req.body, req.notificationAdmin);
+      const notification = await createNotification(
+        req.body,
+        req.notificationAdmin,
+        schedulerDependencies?.db || getFirestore(),
+      );
       return res.status(201).json({ success: true, notification });
     } catch (error) {
       return res.status(error.status || 500).json({
@@ -2697,21 +2924,34 @@ function createNotificationApi(app) {
   });
 
   app.post("/api/admin/push-notifications/:id/send", adminOnly, async (req, res) => {
+    const db = schedulerDependencies?.db || getFirestore();
     try {
       const data = await beginImmediateSend(
         req.params.id,
         req.body?.confirmedProductionSend === true,
+        db,
       );
       try {
-        const result = await deliverNotification(req.params.id, data);
+        const result = await (schedulerDependencies?.deliverNotification || deliverNotification)(
+          req.params.id,
+          data,
+          schedulerDependencies,
+        );
         return res.json({ success: true, notificationId: req.params.id, ...result });
       } catch (error) {
-        await getFirestore().collection(NOTIFICATION_COLLECTION).doc(req.params.id).update({
-          status: "Failed",
-          lastError: String(error.message || "Notification sending failed").slice(0, 500),
-          completedAt: FieldValue.serverTimestamp(),
-          updatedAt: FieldValue.serverTimestamp(),
-        });
+        await persistLeaseFailure(
+          db,
+          db.collection(NOTIFICATION_COLLECTION).doc(req.params.id),
+          { expectedStatus: "Processing", leaseOwner: data.leaseOwner },
+          {
+            status: error.code === "TOKEN_LOOKUP_FAILED" ? "Failed" : "unconfirmed",
+            lastError: error.code === "TOKEN_LOOKUP_FAILED" ? error.message : "FCM acceptance unknown. Check batch results.",
+            completedAt: FieldValue.serverTimestamp(),
+            updatedAt: FieldValue.serverTimestamp(),
+            leaseOwner: null,
+            leaseExpiresAt: null,
+          },
+        );
         throw error;
       }
     } catch (error) {
@@ -2758,45 +2998,63 @@ function createNotificationApi(app) {
     }
   });
 
+  async function reconcileDevices(db, refs, registering) {
+    if (!refs.length) return;
+    const results = await syncTopics({
+      db, messaging: mobileDependencies.messaging || getMessaging(),
+      wait: mobileDependencies.wait, entries: refs.map(ref => ({ ref })),
+    });
+    if (registering && results[0] === "invalid") {
+      throw requestError(410, "DEVICE_TOKEN_EXPIRED", "Refresh this device token.");
+    }
+    if (results.some(result => !["success", "synced", "invalid"].includes(result))) {
+      throw requestError(503, "TOPIC_SYNC_PENDING", "Retry device synchronization.");
+    }
+  }
+
   app.post("/api/mobile/notification-tokens/register", mobileOnly, async (req, res) => {
     try {
       const uid = req.mobileUser.uid;
       const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
       const role = typeof req.body?.role === "string" ? req.body.role.trim().toLowerCase() : "";
-      const language = typeof req.body?.preferredLanguage === "string"
-        ? req.body.preferredLanguage.trim().toLowerCase()
-        : "en";
+      const requested = req.body?.preferredLanguage;
+      const language = requested == null || requested === "und" ? "und" : deviceLanguage(requested);
       const previousToken = typeof req.body?.previousToken === "string"
         ? req.body.previousToken.trim()
         : "";
 
-      if (token.length < 20 || token.length > 4096 || /\s/.test(token)) {
+      if (!validDeviceToken(token)) {
         throw requestError(400, "INVALID_TOKEN", "The FCM registration token is invalid.");
       }
       if (!SUPPORTED_ROLES.has(role)) {
         throw requestError(400, "INVALID_ROLE", "The active app role is invalid.");
       }
-      if (!/^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(language) || language.length > 20) {
+      if (req.body?.previousToken != null && !validDeviceToken(previousToken)) {
+        throw requestError(400, "INVALID_TOKEN", "Invalid previous FCM token.");
+      }
+      if (!language) {
         throw requestError(400, "INVALID_LANGUAGE", "The preferred application language is invalid.");
       }
 
-      const userRef = getFirestore().collection("users").doc(uid);
-      const roleSnapshot = await userRef.collection("roles").doc(role).get();
-      if (!roleSnapshot.exists) {
-        throw requestError(403, "ROLE_NOT_AUTHORIZED", "This user profile does not have the selected role.");
-      }
-
-      const tokenRef = getFirestore().collection(TOKEN_COLLECTION).doc(hashToken(token));
-      const previousRef = previousToken
-        ? getFirestore().collection(TOKEN_COLLECTION).doc(hashToken(previousToken))
-        : null;
-      await getFirestore().runTransaction(async (transaction) => {
-        const [currentSnapshot, previousSnapshot] = await Promise.all([
+      const db = mobileDependencies.db || getFirestore();
+      const userRef = db.collection("users").doc(uid);
+      const tokenRef = db.collection(TOKEN_COLLECTION).doc(hashToken(token));
+      const previousRef = previousToken && previousToken !== token
+        ? db.collection(TOKEN_COLLECTION).doc(hashToken(previousToken)) : null;
+      const refs = await db.runTransaction(async (transaction) => {
+        const [currentSnapshot, previousSnapshot, profile, roleSnapshot] = await Promise.all([
           transaction.get(tokenRef),
-          previousRef && previousRef.path !== tokenRef.path
-            ? transaction.get(previousRef)
-            : Promise.resolve(null),
+          previousRef ? transaction.get(previousRef) : null,
+          transaction.get(userRef),
+          transaction.get(userRef.collection("roles").doc(role)),
         ]);
+        if (!roleSnapshot.exists) {
+          throw requestError(403, "ROLE_NOT_AUTHORIZED", "This user profile does not have the selected role.");
+        }
+        const trusted = deviceLanguage(profile.data()?.language);
+        if (trusted && language !== "und" && trusted !== language) {
+          throw requestError(409, "LANGUAGE_MISMATCH", "Refresh the preferred language and retry.");
+        }
         if (
           currentSnapshot.exists &&
           currentSnapshot.data().userId !== uid &&
@@ -2804,21 +3062,30 @@ function createNotificationApi(app) {
         ) {
           throw requestError(409, "TOKEN_ALREADY_REGISTERED", "This device token is registered to another account. Sign out from that account first.");
         }
+        const devices = [tokenRef];
         if (
           previousSnapshot?.exists &&
           previousSnapshot.data().userId === uid
         ) {
-          transaction.update(previousRef, {
+          const previous = previousSnapshot.data();
+          if (previous.active || previous.topicSync?.pending) devices.push(previousRef);
+          if (previous.active) transaction.update(previousRef, {
             active: false,
+            topicSync: pendingTopics(previous),
             invalidatedAt: FieldValue.serverTimestamp(),
             updatedAt: FieldValue.serverTimestamp(),
           });
         }
+        const current = currentSnapshot.data() || {};
+        const preferredLanguage = trusted || language;
+        const unchanged = current.active && current.preferredLanguage === preferredLanguage;
         transaction.set(tokenRef, {
+          ...current,
           fcmToken: token,
           userId: uid,
           role,
-          preferredLanguage: language,
+          preferredLanguage,
+          topicSync: unchanged && current.topicSync ? current.topicSync : pendingTopics(current),
           active: true,
           createdAt: currentSnapshot.exists
             ? currentSnapshot.data().createdAt || FieldValue.serverTimestamp()
@@ -2827,13 +3094,15 @@ function createNotificationApi(app) {
           updatedAt: FieldValue.serverTimestamp(),
           invalidatedAt: null,
         });
+        return devices;
       });
+      await reconcileDevices(db, refs, true);
       return res.json({ success: true, registered: true });
     } catch (error) {
       if (error.status) {
         return res.status(error.status).json({ success: false, code: error.code, error: error.message });
       }
-      console.error("[PushNotifications] Token registration failed:", error.message);
+      console.error("[PushNotifications] Token registration failed:", error.code || "UNKNOWN");
       return res.status(500).json({ success: false, code: "TOKEN_REGISTER_FAILED", error: "Could not register this device for notifications." });
     }
   });
@@ -2841,36 +3110,41 @@ function createNotificationApi(app) {
   app.post("/api/mobile/notification-tokens/unregister", mobileOnly, async (req, res) => {
     try {
       const token = typeof req.body?.token === "string" ? req.body.token.trim() : "";
-      if (token.length < 20 || token.length > 4096 || /\s/.test(token)) {
+      if (!validDeviceToken(token)) {
         throw requestError(400, "INVALID_TOKEN", "The FCM registration token is invalid.");
       }
-      const ref = getFirestore().collection(TOKEN_COLLECTION).doc(hashToken(token));
-      await getFirestore().runTransaction(async (transaction) => {
+      const db = mobileDependencies.db || getFirestore();
+      const ref = db.collection(TOKEN_COLLECTION).doc(hashToken(token));
+      const cleanup = await db.runTransaction(async (transaction) => {
         const snapshot = await transaction.get(ref);
         if (!snapshot.exists) return;
         if (snapshot.data().userId !== req.mobileUser.uid) {
           throw requestError(403, "TOKEN_OWNER_MISMATCH", "This device token does not belong to the authenticated user.");
         }
+        if (!snapshot.data().active && snapshot.data().topicSync) return snapshot.data().topicSync.pending;
         transaction.update(ref, {
           active: false,
+          topicSync: pendingTopics(snapshot.data()),
           invalidatedAt: FieldValue.serverTimestamp(),
           updatedAt: FieldValue.serverTimestamp(),
         });
+        return true;
       });
+      if (cleanup) await reconcileDevices(db, [ref], false);
       return res.json({ success: true, unregistered: true });
     } catch (error) {
       if (error.status) {
         return res.status(error.status).json({ success: false, code: error.code, error: error.message });
       }
-      console.error("[PushNotifications] Token unregistration failed:", error.message);
+      console.error("[PushNotifications] Token unregistration failed:", error.code || "UNKNOWN");
       return res.status(500).json({ success: false, code: "TOKEN_UNREGISTER_FAILED", error: "Could not unregister this device." });
     }
   });
 
-  app.post("/api/internal/push-notifications/run-due", async (req, res) => {
+  function authenticateScheduler(req, res) {
     const expected = process.env.NOTIFICATION_SCHEDULER_SECRET || "";
     const supplied = parseBearerToken(req);
-    if (!expected || !supplied) {
+    if (!expected.trim()) {
       return res.status(503).json({ success: false, code: "SCHEDULER_NOT_CONFIGURED", error: "The notification scheduler is not configured." });
     }
     const expectedBuffer = Buffer.from(expected);
@@ -2881,10 +3155,41 @@ function createNotificationApi(app) {
     ) {
       return res.status(401).json({ success: false, code: "SCHEDULER_AUTH_FAILED", error: "The scheduler request is not authorized." });
     }
+    return true;
+  }
 
+  // Dedicated read-only probe. Do not use dispatchDueNotifications here.
+  app.post("/api/internal/push-notifications/scheduler-check", async (req, res) => {
+    const auth = authenticateScheduler(req, res);
+    if (auth !== true) return auth;
     try {
-      const result = await runLocalNotificationScheduler();
-      return res.json({ success: true, ...result });
+      const projectId = schedulerDependencies?.projectId ?? getApp().options.projectId;
+      const db = schedulerDependencies?.db || getFirestore();
+      await db.collection(NOTIFICATION_COLLECTION).where("status", "==", "scheduled")
+        .limit(1).get();
+      const production = isProductionFirebaseProject();
+      return res.status(200).json({
+        success: true, protocol: 1, projectId,
+        embeddedDisabled: !shouldStartCampaignScheduler(production),
+        externalEnabled: allowsExternalDispatch(production),
+      });
+    } catch {
+      return res.status(503).json({ success: false, code: "SCHEDULER_CHECK_FAILED" });
+    }
+  });
+
+  app.post("/api/internal/push-notifications/run-due", async (req, res) => {
+    if (!allowsExternalDispatch(isProductionFirebaseProject())) {
+      return res.status(503).json({ success: false, code: "SCHEDULER_DISABLED", error: "Production dispatch disabled." });
+    }
+    const auth = authenticateScheduler(req, res);
+    if (auth !== true) return auth;
+    try {
+      const result = await dispatchDueNotifications(schedulerDependencies);
+      return res.status(result.queryFailed ? 503 : 200).json({
+        success: !result.queryFailed,
+        ...result,
+      });
     } catch (error) {
       console.error("[PushNotifications] Scheduled dispatch failed:", error.message);
       return res.status(500).json({ success: false, code: "SCHEDULER_RUN_FAILED", error: "Could not process scheduled notifications." });
@@ -2894,6 +3199,7 @@ function createNotificationApi(app) {
 
 module.exports = {
   createNotificationApi,
+  registrationStats,
   normalizeAudience,
   normalizeTranslations,
   getLocalizedCopy,
@@ -2912,11 +3218,15 @@ module.exports = {
   campaignStatusLabel,
   normalizeCampaignInput,
   createCampaignFcmMessage,
+  deliverCampaign,
   isProductionFirebaseProject,
   serializeCampaign,
   needsProductionSendConfirmation,
   isLocalDevBypassRequest,
   createCampaigns,
+  createNotification,
+  beginImmediateSend,
+  deliverNotification,
   duplicateCampaign,
   deleteCampaign,
   cancelCampaign,

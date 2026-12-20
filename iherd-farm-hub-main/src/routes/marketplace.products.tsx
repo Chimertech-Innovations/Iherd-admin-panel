@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { processSquareImage, validateImageFile } from "@/lib/imageProcessor";
 import { useState, useMemo, useEffect } from "react";
 import { PageHeader } from "@/components/admin/PageHeader";
-import { Card } from "@/components/ui/card";
+import { Card, CardLoader } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1462,7 +1462,7 @@ function ProductsMarketplacePage() {
             <div>
               <p className="text-xs text-muted-foreground font-medium">Total Products</p>
               {isLoading ? (
-                <div className="h-8 w-20 bg-muted/70 rounded-lg animate-pulse mt-1" />
+                <CardLoader />
               ) : (
                 <h3 className="text-2xl font-bold mt-1 text-foreground">{totalCount}</h3>
               )}
@@ -1481,7 +1481,7 @@ function ProductsMarketplacePage() {
             <div>
               <p className="text-xs text-muted-foreground font-medium">Approved Products</p>
               {isLoading ? (
-                <div className="h-8 w-20 bg-muted/70 rounded-lg animate-pulse mt-1" />
+                <CardLoader />
               ) : (
                 <h3 className="text-2xl font-bold mt-1 text-emerald-600">{approvedCount}</h3>
               )}
@@ -1498,7 +1498,7 @@ function ProductsMarketplacePage() {
             <div>
               <p className="text-xs text-muted-foreground font-medium">Featured Best Sellers</p>
               {isLoading ? (
-                <div className="h-8 w-20 bg-muted/70 rounded-lg animate-pulse mt-1" />
+                <CardLoader />
               ) : (
                 <h3 className="text-2xl font-bold mt-1 text-amber-500">{bestSellerCount}</h3>
               )}
@@ -1515,7 +1515,7 @@ function ProductsMarketplacePage() {
             <div>
               <p className="text-xs text-muted-foreground font-medium">Low / Out of Stock</p>
               {isLoading ? (
-                <div className="h-8 w-20 bg-muted/70 rounded-lg animate-pulse mt-1" />
+                <CardLoader />
               ) : (
                 <h3 className="text-2xl font-bold mt-1 text-rose-500">{lowStockCount}</h3>
               )}
