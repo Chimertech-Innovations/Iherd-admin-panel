@@ -1,3 +1,4 @@
+import "@/cattle-review.css";
 import { useState, useEffect, useMemo } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { getApiBaseUrlSync } from "@/lib/apiClient";
@@ -39,11 +40,14 @@ import {
   Code2,
   HardDrive,
 } from "lucide-react";
-import { useFirebaseCollection } from "../hooks/useFirebaseData";
+import { useLiveCattleListings } from "../hooks/useFirebaseData";
 import { getLocalizedText, formatImageUrl } from "@/lib/utils";
 import { toast } from "sonner";
 import { ref, listAll, getDownloadURL } from "firebase/storage";
-import { storage } from "../lib/firebase";
+import { useQueryClient } from "@tanstack/react-query";
+import { saveCattleReview } from "@/lib/saveCattleReview";
+import { reviewStatus, sameSubmission, type ReviewStatus } from "@/lib/cattleReview";
+import { db, storage } from "../lib/firebase";
 
 export const Route = createFileRoute("/marketplace/cattle")({
   head: () => ({ meta: [{ title: "Cattle Marketplace & Live Listings — iHerd Admin" }] }),
@@ -175,7 +179,6 @@ function formatDisplayPrice(price: number, negotiable: boolean, rawDoc?: any): s
 
 function CattleMarketplacePage() {
   const [backendCattle, setBackendCattle] = useState<any[]>([]);
-  const [backendLoading, setBackendLoading] = useState(true);
   const [backendError, setBackendError] = useState<Error | null>(null);
   const [selectedCattleDetail, setSelectedCattleDetail] = useState<any | null>(null);
   const [selectedPreviewImage, setSelectedPreviewImage] = useState<{ url: string; title: string } | null>(null);
@@ -238,15 +241,36 @@ function CattleMarketplacePage() {
     };
   }, [selectedCattleDetail]);
 
-  // Client Firebase `/cattle-marketplace` collection (live real-time sync)
-  const { data: cmList = [], isLoading: cmLoading } = useFirebaseCollection<any>("cattle-marketplace");
+
+  const { data: cmList = [], isLoading: cmLoading, error: cmError, refetch, fallback } = useLiveCattleListings();
+
+  const queryClient = useQueryClient();
+  const [view, setView] = useState<ReviewStatus>("Pending");
+  const [rejecting, setRejecting] = useState<{ title: string; raw: { id: string } } | null>(null);
+  const [reason, setReason] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  async function review(raw: { id: string }, status: "Approved" | "Rejected") {
+    if (saving) return;
+    setSaving(true);
+    try {
+      await saveCattleReview(db, raw, status, reason);
+      if (fallback) void refetch();
+      void queryClient.invalidateQueries({ queryKey: ["dashboardCattleMarketplaceCount"] });
+      setRejecting(null);
+      toast.success("Listing " + status.toLowerCase());
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not save the review.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const API_BASE = getApiBaseUrlSync();
 
   // Fetch enriched backend data from /api/admin/cattle-marketplace
   const fetchBackendListings = async () => {
     try {
-      setBackendLoading(true);
       setBackendError(null);
       const primaryResponse = await fetch(`${API_BASE}/api/admin/cattle-marketplace`).catch(() => null);
       const res =
@@ -260,8 +284,6 @@ function CattleMarketplacePage() {
     } catch (e) {
       console.warn("Could not fetch backend cattle listings:", e);
       setBackendError(e instanceof Error ? e : new Error("Unable to load marketplace listings."));
-    } finally {
-      setBackendLoading(false);
     }
   };
 
@@ -316,7 +338,7 @@ function CattleMarketplacePage() {
 
       // Health & Lineage
       const healthStatus = getLocalizedText(extractVal(c, "healthStatus", "condition", "health", "fitness"), "Healthy");
-      const vaccinated = Boolean(extractVal(c, "vaccinated", "isVaccinated") || c.vaccinationStatus === "Vaccinated");
+      const vaccinated = Boolean(extractVal(c, "vaccination", "vaccinated", "isVaccinated") || c.vaccinationStatus === "Vaccinated");
       const dewormed = Boolean(extractVal(c, "dewormed", "isDewormed") || c.dewormingStatus === "Dewormed");
       const insurance = Boolean(extractVal(c, "insurance", "isInsured"));
       const insuranceNumber = getLocalizedText(extractVal(c, "insuranceNumber", "policyNumber", "insurancePolicyNo"), "—");
@@ -326,7 +348,7 @@ function CattleMarketplacePage() {
       // Commercial / Price
       const price = extractPriceFromDoc(c);
       const negotiable = Boolean(extractVal(c, "negotiable", "isNegotiable", "is_negotiable"));
-      const status = getLocalizedText(extractVal(c, "status", "listingStatus"), price > 0 ? "On Sale" : "Available");
+      const status = reviewStatus(c);
       const description = getLocalizedText(extractVal(c, "description", "notes", "remarks", "about", "details"), "");
 
       // Seller / Owner
@@ -385,7 +407,7 @@ function CattleMarketplacePage() {
       cattleMap.set(docId, {
         id: docId,
         docId,
-        cattleId: docId,
+        cattleId: c.cattleid ?? c.cattleId ?? docId,
         title,
         breed,
         species,
@@ -443,66 +465,11 @@ function CattleMarketplacePage() {
       const docId = bc.docId || bc.id || bc.cattleId || bc.rfid || bc.tagNo;
       if (!docId) return;
 
-      const bcPrice = extractPriceFromDoc(bc);
-
-      const cleanBc = {
-        ...bc,
-        title: getLocalizedText(bc.title || bc.cattleName || bc.name, "Dairy Cattle"),
-        breed: getLocalizedText(bc.breed, "—"),
-        species: getLocalizedText(bc.species, "Cow"),
-        rfid: getLocalizedText(bc.rfid, docId),
-        tagNo: getLocalizedText(bc.tagNo, docId),
-        gender: getLocalizedText(bc.gender, "Female"),
-        color: getLocalizedText(bc.color, "—"),
-        age: getLocalizedText(bc.age, "—"),
-        weight: getLocalizedText(bc.weight, "—"),
-        height: getLocalizedText(bc.height, "—"),
-        milkYield: getLocalizedText(bc.milkYield, "—"),
-        peakMilkYield: getLocalizedText(bc.peakMilkYield, "—"),
-        parity: getLocalizedText(bc.parity, "—"),
-        pregnancyMonth: getLocalizedText(bc.pregnancyMonth, "—"),
-        healthStatus: getLocalizedText(bc.healthStatus, "Healthy"),
-        insuranceNumber: getLocalizedText(bc.insuranceNumber, "—"),
-        fatherTagNo: getLocalizedText(bc.fatherTagNo, "—"),
-        motherTagNo: getLocalizedText(bc.motherTagNo, "—"),
-        description: getLocalizedText(bc.description, ""),
-        status: getLocalizedText(bc.status, "On Sale"),
-        ownerName: getLocalizedText(bc.ownerName, "Farmer / Seller"),
-        ownerPhone: getLocalizedText(bc.ownerPhone, "—"),
-        ownerUid: getLocalizedText(bc.ownerUid, ""),
-        village: getLocalizedText(bc.village, "—"),
-        district: getLocalizedText(bc.district, "—"),
-        state: getLocalizedText(bc.state, "—"),
-        pincode: getLocalizedText(bc.pincode, "—"),
-        price: bcPrice > 0 ? bcPrice : 0,
-        negotiable: Boolean(bc.negotiable || bc.isNegotiable),
-      };
-
-      if (cattleMap.has(docId)) {
-        const existing = cattleMap.get(docId);
-        const mergedPrice = existing.price > 0 ? existing.price : (cleanBc.price > 0 ? cleanBc.price : 0);
-        cattleMap.set(docId, {
-          ...existing,
-          ...cleanBc,
-          price: mergedPrice,
-          negotiable: existing.negotiable || cleanBc.negotiable,
-          ownerName: existing.ownerName !== "Farmer / Seller" ? existing.ownerName : (cleanBc.ownerName || existing.ownerName),
-          ownerPhone: existing.ownerPhone !== "—" ? existing.ownerPhone : (cleanBc.ownerPhone || existing.ownerPhone),
-          ownerUid: existing.ownerUid || cleanBc.ownerUid || "",
-          village: existing.village !== "—" ? existing.village : (cleanBc.village || existing.village),
-          state: existing.state !== "—" ? existing.state : (cleanBc.state || existing.state),
-          district: existing.district !== "—" ? existing.district : (cleanBc.district || existing.district),
-          images: (existing.images && existing.images.length > 0) ? existing.images : (cleanBc.images || []),
-          raw: existing.raw || bc.raw || bc,
-        });
-      } else if (cmList.length === 0) {
-        cattleMap.set(docId, {
-          ...cleanBc,
-          id: docId,
-          docId,
-          source: "cattle-marketplace",
-        });
-      }
+      // Only fill missing seller details. A previous API response may predate a live edit.
+      const listing = cattleMap.get(docId);
+      if (!listing || listing.ownerUid !== bc.ownerUid || listing.status !== "Approved") return;
+      if (listing.ownerName === "Farmer / Seller" && bc.ownerName) listing.ownerName = bc.ownerName;
+      if (listing.ownerPhone === "\u2014" && bc.ownerPhone) listing.ownerPhone = bc.ownerPhone;
     });
 
     return Array.from(cattleMap.values()).sort(
@@ -510,10 +477,22 @@ function CattleMarketplacePage() {
     );
   }, [cmList, backendCattle]);
 
-  const isLoading = (cmLoading || backendLoading) && allCattle.length === 0;
+  const isLoading = cmLoading && allCattle.length === 0;
+
+  useEffect(() => {
+    const reviewed = rejecting?.raw ?? selectedCattleDetail?.raw;
+    if (!reviewed || saving) return;
+    const latest = allCattle.find(row => row.id === reviewed.id);
+    if (!latest || !sameSubmission(reviewed, latest.raw)) {
+      setSelectedCattleDetail(null);
+      setSelectedPreviewImage(null);
+      setRejecting(null);
+      toast.info("The listing changed. Review the latest submission before deciding.");
+    }
+  }, [allCattle, selectedCattleDetail, rejecting, saving]);
 
   // KPI Calculations
-  const onSaleCount = allCattle.filter(c => (getLocalizedText(c.status) || "").toLowerCase().includes("sale") || (c.price && c.price > 0) || c.negotiable).length;
+  const onSaleCount = allCattle.filter(c => reviewStatus(c.raw) === "Approved").length;
   const verifiedRfidCount = allCattle.filter(c => c.rfid && c.rfid !== "—" && !String(c.rfid).startsWith("cattle-")).length;
   const highYieldCount = allCattle.filter(c => {
     const yieldNum = parseFloat(String(c.milkYield).replace(/[^0-9.]/g, ""));
@@ -521,14 +500,42 @@ function CattleMarketplacePage() {
   }).length;
   const insuredCount = allCattle.filter(c => c.insurance).length;
 
+  const views: ReviewStatus[] = ["Pending", "Approved", "Rejected"];
+  const visible = allCattle.filter(c => reviewStatus(c.raw) === view);
+
   return (
-    <div className="space-y-6">
+    <div className="cattle-review min-w-0">
       <DataPage
-        title="Live Cattle Marketplace"
-        description="Real-time livestock listings fetched directly from Firestore /cattle-marketplace, featuring multi-angle camera proofs, RFID verification, milk yields, and seller contacts."
+        key={view}
+        searchPlaceholder="Search cattle, breed, RFID or seller"
+        beforeSearch={
+          <>
+            <div role="group" aria-label="Approval status"
+              className="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1 sm:w-fit">
+              {views.map(status => {
+                const selected = view === status;
+                const count = allCattle.filter(c => reviewStatus(c.raw) === status).length;
+                return (
+                  <Button key={status} type="button" variant={selected ? "default" : "ghost"}
+                    aria-pressed={selected} onClick={() => setView(status)}
+                    className="h-auto min-h-11 min-w-0 flex-col gap-1 rounded-lg px-1 py-2 text-xs font-semibold sm:flex-row sm:gap-2 sm:px-5 sm:text-sm">
+                    {status}
+                    <span className={`min-w-6 rounded-full px-1.5 py-0.5 text-xs tabular-nums ${
+                      selected ? "bg-primary-foreground/20" : "bg-background text-muted-foreground"
+                    }`}>{isLoading ? "..." : count.toLocaleString()}</span>
+                  </Button>
+                );
+              })}
+            </div>
+            {fallback && <p role="status" className="text-sm text-muted-foreground">Live updates unavailable. Checking for listings every 15 seconds.</p>}
+            {backendError && !cmError && <p role="status" className="text-sm text-muted-foreground">Additional seller details are unavailable.</p>}
+          </>
+        }
+        title={view === "Approved" ? "Live Cattle Marketplace" : view + " Cattle Listings"}
+        description="Only approved listings appear in the marketplace."
         isLoading={isLoading}
-        error={backendError}
-        onRetry={() => { void fetchBackendListings(); }}
+        error={cmError}
+        onRetry={() => { void refetch(); void fetchBackendListings(); }}
         hideStatusFilter={true}
         hideStateFilter={true}
         searchKeys={[
@@ -536,8 +543,9 @@ function CattleMarketplacePage() {
           "breed",
           "rfid",
           "tagNo",
-          "sellerName",
-          "sellerPhone",
+          "ownerName",
+          "ownerPhone",
+          "district",
           "ownerUid",
           "state",
           "city",
@@ -546,13 +554,13 @@ function CattleMarketplacePage() {
         filters={[]}
         statusKey="filterCategory"
         kpis={[
-          { label: "Total Marketplace Listings", value: isLoading ? "…" : allCattle.length.toLocaleString() },
+          { label: "Total Submissions", value: isLoading ? "…" : allCattle.length.toLocaleString() },
           { label: "Active On Sale", value: isLoading ? "…" : onSaleCount.toLocaleString() },
           { label: "Verified RFID / Tags", value: isLoading ? "…" : verifiedRfidCount.toLocaleString() },
-          { label: "High Yield Dairy (>12L)", value: isLoading ? "…" : highYieldCount.toLocaleString() },
+          { label: "High Yield (12L+)", value: isLoading ? "…" : highYieldCount.toLocaleString() },
           { label: "Insured Cattle", value: isLoading ? "…" : insuredCount.toLocaleString() },
         ]}
-        data={allCattle.map(c => {
+        data={visible.map(c => {
           const rawMainImg = c.faceView ||
             c.leftView ||
             (c.images && typeof c.images === "object" && !Array.isArray(c.images) ? (c.images.frontView || c.images.faceView || Object.values(c.images)[0]) : null) ||
@@ -573,7 +581,7 @@ function CattleMarketplacePage() {
             filterCategory = "High Milk Yield (>12L)";
           } else if (c.insurance) {
             filterCategory = "Insured";
-          } else if ((getLocalizedText(c.status) || "").toLowerCase().includes("sale") || c.price > 0 || c.negotiable) {
+          } else if (view === "Approved") {
             filterCategory = "On Sale";
           }
 
@@ -581,6 +589,8 @@ function CattleMarketplacePage() {
 
           return {
             ...c,
+            status: view,
+            approval: view,
             mainImg,
             filterCategory,
             formattedDate: formatDate(c.createdAt),
@@ -589,7 +599,30 @@ function CattleMarketplacePage() {
         })}
         columns={[
           {
+            key: "approval",
+            className: "listing-approval",
+            label: "Approval",
+            render: r => (
+              <div className="space-y-2" onClick={event => event.stopPropagation()}>
+                <StatusBadge status={view} />
+                {view === "Rejected" && typeof r.raw.rejectionReason === "string" && (
+                  <p className="max-w-52 whitespace-normal break-words text-xs">{r.raw.rejectionReason}</p>
+                )}
+                <div className="review-buttons flex gap-2">
+                  {view !== "Approved" && (
+                    <Button size="sm" disabled={saving} onClick={() => review(r.raw, "Approved")}>Approve</Button>
+                  )}
+                  {view !== "Rejected" && (
+                    <Button size="sm" variant="outline" className="text-destructive border-destructive/30 hover:bg-destructive/10 hover:text-destructive" disabled={saving}
+                      onClick={() => { setReason(""); setRejecting(r); }}>Reject</Button>
+                  )}
+                </div>
+              </div>
+            ),
+          },
+          {
             key: "cattleName",
+            className: "listing-cattleName",
             label: "Cattle & Breed",
             render: (r) => (
               <div className="flex items-center gap-3">
@@ -628,7 +661,7 @@ function CattleMarketplacePage() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                     <span className="font-medium text-foreground">{r.breed}</span>
                     <span>•</span>
                     <span>{r.species}</span>
@@ -645,6 +678,7 @@ function CattleMarketplacePage() {
           },
           {
             key: "rfid",
+            className: "listing-rfid",
             label: "Tag No / RFID",
             render: (r) => (
               <div className="space-y-0.5">
@@ -659,7 +693,8 @@ function CattleMarketplacePage() {
           },
           {
             key: "ownerName",
-            label: "Farmer / Seller & Location",
+            className: "listing-ownerName",
+            label: "Seller & Location",
             render: (r) => (
               <div className="space-y-1">
                 <div className="font-semibold text-xs text-foreground flex items-center gap-1">
@@ -704,7 +739,8 @@ function CattleMarketplacePage() {
           },
           {
             key: "milkYield",
-            label: "Milk Yield & Lactation",
+            className: "listing-milkYield",
+            label: "Milk Yield",
             render: (r) => (
               <div>
                 <div className="font-bold text-xs text-foreground flex items-center gap-1">
@@ -724,7 +760,8 @@ function CattleMarketplacePage() {
           },
           {
             key: "price",
-            label: "Price / Value",
+            className: "listing-price",
+            label: "Price",
             render: (r) => (
               <div>
                 <div className={`font-bold text-sm ${r.price > 0 ? "text-primary" : "text-emerald-600"}`}>
@@ -740,6 +777,7 @@ function CattleMarketplacePage() {
           },
           {
             key: "createdAt",
+            className: "listing-createdAt",
             label: "Listed On",
             render: (r) => (
               <div className="space-y-0.5 text-xs text-muted-foreground">
@@ -763,7 +801,7 @@ function CattleMarketplacePage() {
                   onClick={() => setSelectedCattleDetail(r)}
                   title="View full specifications & camera proofs"
                 >
-                  <Maximize2 className="h-3.5 w-3.5" /> Full Data
+                  <Maximize2 className="h-3.5 w-3.5" /> Details
                 </Button>
                 {r.ownerUid && (
                   <Button asChild size="sm" variant="ghost" className="h-8 w-8 p-0 rounded-xl" title="Open Seller Profile">
@@ -774,16 +812,30 @@ function CattleMarketplacePage() {
                 )}
               </div>
             ),
-            className: "text-right",
+            className: "listing-actions text-right",
           },
         ]}
       />
 
-      {/* FULL CATTLE DETAIL MODAL */}
+      <Dialog open={!!rejecting} onOpenChange={open => { if (!open && !saving) setRejecting(null); }}>
+        <DialogContent className="w-[calc(100%-1.5rem)] grid-cols-1 rounded-2xl p-4 sm:p-6 max-h-[90dvh] overflow-y-auto [overflow-wrap:anywhere]">
+          <DialogHeader><DialogTitle className="pr-6">Reject {rejecting?.title}?</DialogTitle></DialogHeader>
+          <label htmlFor="rejection-reason">Reason (optional)</label>
+          <textarea id="rejection-reason" className="rounded-md border bg-background p-3" rows={3}
+            value={reason} disabled={saving} onChange={event => setReason(event.target.value)} />
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" disabled={saving} onClick={() => setRejecting(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={saving}
+              onClick={() => rejecting && review(rejecting.raw, "Rejected")}>Confirm rejection</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Full cattle details */}
       <Dialog open={!!selectedCattleDetail} onOpenChange={(open) => !open && setSelectedCattleDetail(null)}>
-        <DialogContent className="max-w-4xl p-6 rounded-3xl max-h-[92vh] overflow-y-auto">
+        <DialogContent className="w-[calc(100%-1.5rem)] max-w-4xl grid-cols-1 p-4 sm:p-6 rounded-2xl max-h-[92dvh] overflow-y-auto [overflow-wrap:anywhere]">
           <DialogHeader>
-            <DialogTitle className="text-xl font-bold flex items-center justify-between flex-wrap gap-2">
+            <DialogTitle className="text-lg sm:text-xl pr-6 font-bold flex items-center justify-between flex-wrap gap-2">
               <div className="flex items-center gap-2.5">
                 <div className="h-9 w-9 rounded-xl bg-primary/15 text-primary grid place-items-center">
                   <Beef className="h-5 w-5" />
@@ -804,7 +856,7 @@ function CattleMarketplacePage() {
                 <span className="bg-primary/10 text-primary text-xs font-bold px-3 py-1 rounded-full border border-primary/20">
                   {formatDisplayPrice(selectedCattleDetail?.price, selectedCattleDetail?.negotiable, selectedCattleDetail?.raw)}
                 </span>
-                <StatusBadge status={selectedCattleDetail?.status || "On Sale"} />
+                <StatusBadge status={selectedCattleDetail?.status || "Pending"} />
               </div>
             </DialogTitle>
           </DialogHeader>
@@ -951,7 +1003,7 @@ function CattleMarketplacePage() {
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[11px]">Listing Status:</span>
-                    <strong className="text-foreground">{selectedCattleDetail.status || "On Sale"}</strong>
+                    <strong className="text-foreground">{selectedCattleDetail.status || "Pending"}</strong>
                   </div>
                   <div>
                     <span className="text-muted-foreground block text-[11px]">Registered Date:</span>

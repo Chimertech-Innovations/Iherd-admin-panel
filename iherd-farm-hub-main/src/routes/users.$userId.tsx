@@ -1,3 +1,4 @@
+import { reviewStatus } from "@/lib/cattleReview";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { getApiBaseUrlSync } from "@/lib/apiClient";
 import { useState, useMemo, useEffect } from "react";
@@ -5,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { doc, getDoc, collection, getDocs } from "firebase/firestore";
 import { ref, listAll, getDownloadURL, getMetadata } from "firebase/storage";
 import { db, storage } from "../lib/firebase";
-import { useFirebaseCollection, useFirebaseCollectionGroup } from "../hooks/useFirebaseData";
+import { useLiveCattleListings, useFirebaseCollection, useFirebaseCollectionGroup } from "../hooks/useFirebaseData";
 import { useAdminUsers } from "../hooks/useAdminUsers";
 import { getLocalizedText, formatImageUrl } from "@/lib/utils";
 import {
@@ -235,7 +236,7 @@ function UserDetail() {
   const { data: allSellers = [] } = useFirebaseCollection<any>("sellers");
   const { data: allVets = [] } = useFirebaseCollection<any>("vets");
   const { data: allCattleDetails = [] } = useFirebaseCollection<any>("cattle_details");
-  const { data: allCattleMarketplace = [] } = useFirebaseCollection<any>("cattle-marketplace");
+  const { data: allCattleMarketplace = [] } = useLiveCattleListings();
   const { data: allGroupCattles = [] } = useFirebaseCollectionGroup<any>("cattles");
 
   // Find primary user in Firestore users list (fuzzy similarity)
@@ -524,7 +525,7 @@ function UserDetail() {
 
     const addCattle = (cattle: any, source: string, marketplace = false) => {
       if (!cattle) return;
-      const key = cattle.cattleId || cattle.rfid || cattle.id;
+      const key = cattle.cattleId || cattle.cattleid || cattle.rfid || cattle.id;
       if (key === undefined || key === null || key === "") return;
 
       const existing = map.get(String(key));
@@ -542,7 +543,7 @@ function UserDetail() {
 
     if (Array.isArray(backendFullData?.cattleListings)) {
       backendFullData.cattleListings.forEach((c: any) => {
-        addCattle(c, c.source || "backend_cattleListings");
+        if (c.source !== "cattle-marketplace") addCattle(c, c.source || "backend_cattleListings");
       });
     }
 
@@ -565,7 +566,7 @@ function UserDetail() {
       addCattle(c, "cattle_details");
     });
 
-    allCattleMarketplace.filter(isOwner).forEach((c: any) => {
+    allCattleMarketplace.filter(c => reviewStatus(c) === "Approved" && isOwner(c)).forEach((c: any) => {
       addCattle(c, "cattle-marketplace", true);
     });
 

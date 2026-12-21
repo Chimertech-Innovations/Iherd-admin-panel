@@ -1,3 +1,4 @@
+import { reviewStatus } from "@/lib/cattleReview";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   Users,
@@ -107,6 +108,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   useAdminProducts,
   useFirebaseCollection,
+  useLiveCattleListings,
   useFirebaseCollectionGroup,
   useCoupons,
   useTokenAdvance,
@@ -396,7 +398,7 @@ function Dashboard() {
   const { data: firestoreUsers = [], isLoading: fsLoading } = useFirebaseCollection<any>("users");
   const { data: directFarmers = [] } = useFirebaseCollection<any>("farmers");
   const { data: directSellers = [] } = useFirebaseCollection<any>("sellers");
-  const { data: cattle = [], isLoading: marketplaceCattleLoading } = useFirebaseCollection("cattle-marketplace");
+  const { data: cattle = [], isLoading: marketplaceCattleLoading, isError: listingsFailed } = useLiveCattleListings();
   const {
     data: backendMarketplaceCattle = [],
     isLoading: backendMarketplaceCattleLoading,
@@ -408,13 +410,15 @@ function Dashboard() {
       return Array.isArray(response?.cattle) ? response.cattle : [];
     },
     staleTime: 30_000,
-    enabled: !marketplaceCattleLoading && cattle.length === 0,
+    enabled: listingsFailed,
+    refetchInterval: listingsFailed ? 15000 : false,
   });
-  const marketplaceCattleCount = cattle.length > 0 ? cattle.length : backendMarketplaceCattle.length;
+  const marketplaceCattleCount = (listingsFailed ? backendMarketplaceCattle : cattle)
+    .filter((item: any) => reviewStatus(item.raw ?? item) === "Approved").length;
   const marketplaceCattleCountLoading =
     marketplaceCattleLoading ||
-    (cattle.length === 0 && backendMarketplaceCattleLoading);
-  const marketplaceCattleCountError = cattle.length === 0 && backendMarketplaceCattleError;
+    (listingsFailed && backendMarketplaceCattleLoading);
+  const marketplaceCattleCountError = listingsFailed && backendMarketplaceCattleError;
   const marketplaceCattleCountDisplay = marketplaceCattleCountError
     ? "Unavailable"
     : marketplaceCattleCountLoading

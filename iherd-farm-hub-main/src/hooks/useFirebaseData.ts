@@ -1,6 +1,7 @@
+import { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { onAuthStateChanged } from "firebase/auth";
-import { collection, collectionGroup, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField } from "firebase/firestore";
+import { collection, collectionGroup, onSnapshot, getDocs, doc, getDoc, setDoc, updateDoc, deleteDoc, deleteField } from "firebase/firestore";
 import { auth, db } from "../lib/firebase";
 import { getApiBaseUrlSync, fastFetchBackend, fetchApiJson } from "../lib/apiClient";
 import { PRODUCT_CATEGORIES } from "../lib/categories";
@@ -177,7 +178,7 @@ export function useFirebaseCollection<T>(collectionPath: string) {
           if (snapshot.empty) return [];
           const results: any[] = [];
           snapshot.forEach((doc) => {
-            results.push({ id: doc.id, ...doc.data() });
+            results.push(collectionPath === "cattle-marketplace" ? { ...doc.data(), id: doc.id } : { id: doc.id, ...doc.data() });
           });
           return results as T[];
         } catch (error) {
@@ -219,6 +220,50 @@ export function useFirebaseCollection<T>(collectionPath: string) {
     refetchOnWindowFocus: true,
     refetchOnMount: true,
   });
+}
+
+export function useLiveCattleListings() {
+  const client = useQueryClient();
+  const [fallback, setFallback] = useState(false);
+  const query = useQuery({
+    queryKey: ["liveCattleListings"],
+    enabled: fallback,
+    refetchInterval: fallback ? 15000 : false,
+    queryFn: async () => {
+      const result = await fetchApiJson<{ data: any[] }>(
+        "/api/admin/collection/cattle-marketplace", undefined, 25000, 0,
+      );
+      if (!Array.isArray(result.data)) throw new Error("Invalid cattle listings response");
+      return result.data;
+    },
+  });
+
+  useEffect(() => {
+    let stopped = false;
+    let unsubscribe: (() => void) | undefined;
+    const useBackend = () => {
+      if (!stopped) setFallback(true);
+    };
+    const subscribe = async () => {
+      const key = import.meta.env.VITE_FIREBASE_API_KEY;
+      if (!key || key === "mock-api-key" || key.includes("YOUR_ACTUAL")) return useBackend();
+      await waitForFirebaseAuthReady();
+      if (stopped) return;
+      unsubscribe = onSnapshot(collection(db, "cattle-marketplace"), snapshot => {
+        if (stopped) return;
+        const rows = snapshot.docs.map(item => ({ ...item.data(), id: item.id }));
+        client.setQueryData(["liveCattleListings"], rows);
+        client.setQueryData(["cattle-marketplace"], rows);
+      }, useBackend);
+    };
+    void subscribe().catch(useBackend);
+    return () => {
+      stopped = true;
+      unsubscribe?.();
+    };
+  }, [client]);
+
+  return { ...query, isLoading: query.isPending, fallback };
 }
 
 export function useFirebaseDoc<T>(collectionPath: string, docId: string) {

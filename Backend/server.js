@@ -670,7 +670,7 @@ app.get("/api/admin/user-full-data/:userId", async (req, res) => {
       };
 
       const cdList = cdSnap.docs.map((d) => ({ id: d.id, source: "cattle_details", ...d.data() })).filter(isMatchingCattle);
-      const cmList = cmSnap.docs.map((d) => ({ id: d.id, source: "cattle-marketplace", ...d.data() })).filter(isMatchingCattle);
+      const cmList = cmSnap.docs.filter(isApprovedCattle).map((d) => ({ id: d.id, source: "cattle-marketplace", ...d.data() })).filter(isMatchingCattle);
 
       const cattleMap = new Map();
       [...cdList, ...cmList].forEach((item) => {
@@ -3123,15 +3123,20 @@ app.get("/api/admin/cattle", async (req, res) => {
   }
 });
 
-// REST API to list all Cattle Marketplace listings directly from /cattle-marketplace
+// Match the mobile model's trim/lowercase parsing, including legacy records.
+function isApprovedCattle(snapshot) {
+  const item = snapshot.data();
+  return typeof item.status === "string" && item.status.trim().toLowerCase() === "approved"
+    && item.cattleid !== "";
+}
+
+// REST API to list approved Cattle Marketplace listings directly from /cattle-marketplace
 app.get("/api/admin/cattle-marketplace", async (req, res) => {
   try {
-    const cached = getCached("admin_cattle_marketplace", 600000);
-    if (cached) return res.json(cached);
 
     const db = getFirestore();
     const [cmSnap, usersSnap] = await Promise.all([
-      db.collection("cattle-marketplace").get().catch(() => ({ docs: [] })),
+      db.collection("cattle-marketplace").get(),
       db.collection("users").get().catch(() => ({ docs: [] })),
     ]);
 
@@ -3142,9 +3147,9 @@ app.get("/api/admin/cattle-marketplace", async (req, res) => {
       if (uData.uid) usersMap.set(uData.uid, { id: d.id, ...uData });
     });
 
-    const listings = cmSnap.docs.map((d) => {
-      const item = { id: d.id, ...d.data() };
-      const cattleKey = String(item.cattleId || item.rfid || item.tagNo || d.id || "");
+    const listings = cmSnap.docs.filter(isApprovedCattle).map((d) => {
+      const item = { ...d.data(), id: d.id };
+      const cattleKey = String(item.cattleId || item.cattleid || item.rfid || item.tagNo || d.id || "");
       const ownerUid = extractCleanString(item.ownerUid || item.sellerId || item.farmerId || item.userId || item.uid || item.postedBy, "");
       const ownerUser = usersMap.get(ownerUid) || {};
 
@@ -3200,7 +3205,7 @@ app.get("/api/admin/cattle-marketplace", async (req, res) => {
       const breed = extractCleanString(item.breed, "—");
       const species = extractCleanString(item.species || item.animalType, "Cow");
       const rfid = extractCleanString(item.rfid || item.tagNo || item.rfidTag, cattleKey);
-      const status = extractCleanString(item.status || (item.onSale ? "On Sale" : "Available"), "On Sale");
+      const status = "approved";
       const price = extractPriceFromDoc(item);
 
       return {
@@ -3257,7 +3262,6 @@ app.get("/api/admin/cattle-marketplace", async (req, res) => {
 
     console.log(`Fetched and enriched ${listings.length} listings from /cattle-marketplace`);
     const payload = { success: true, count: listings.length, cattle: listings };
-    setCache("admin_cattle_marketplace", payload);
     res.json(payload);
   } catch (error) {
     console.error("Error in /api/admin/cattle-marketplace:", error);
@@ -4257,6 +4261,7 @@ app.get("/api/admin/collection/*path", async (req, res) => {
     const data = snapshot.docs.map((doc) => ({
       id: doc.id,
       ...doc.data(),
+      ...(collPath === "cattle-marketplace" ? { id: doc.id } : {}),
     }));
     res.json({ data, count: data.length });
   } catch (err) {

@@ -1,0 +1,240 @@
+/* The sidebar changes the available width independently of the viewport. */
+.cattle-review {
+  container: cattle / inline-size;
+}
+
+.cattle-review [data-summary-grid] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.cattle-review [data-summary-grid] > div {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.cattle-review [data-pagination],
+.cattle-review [data-pagination] > div {
+  flex-wrap: wrap;
+}
+.cattle-review [data-filter-controls] button[role="combobox"] {
+  min-width: 0;
+}
+.cattle-review .listing-approval,
+.cattle-review .listing-cattleName,
+.cattle-review .listing-ownerName {
+  overflow-wrap: anywhere;
+}
+.cattle-review .listing-cattleName > div > :last-child {
+  min-width: 0;
+}
+
+@container cattle (width < 74rem) {
+  .cattle-review table {
+    display: block;
+  }
+  .cattle-review thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .cattle-review tbody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+    gap: 0.875rem;
+    padding: 0.875rem;
+    background: color-mix(in srgb, var(--muted) 40%, transparent);
+  }
+  .cattle-review tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "animal price"
+      "seller seller"
+      "tag yield"
+      "date details"
+      "review review";
+    align-content: start;
+    align-items: center;
+    gap: 0.875rem 0.5rem;
+    padding: 1rem;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 0.875rem;
+    overflow-wrap: anywhere;
+  }
+  .cattle-review tbody tr[aria-hidden="true"] {
+    grid-template-areas: none;
+    grid-template-columns: 1fr 1fr;
+  }
+  .cattle-review tbody tr:has(td[colspan]) {
+    grid-column: 1 / -1;
+    display: block;
+  }
+  .cattle-review tbody td {
+    padding: 0;
+    min-width: 0;
+  }
+  .cattle-review .listing-cattleName {
+    grid-area: animal;
+  }
+  .cattle-review .listing-price {
+    grid-area: price;
+    text-align: right;
+  }
+  .cattle-review .listing-ownerName {
+    grid-area: seller;
+  }
+  .cattle-review .listing-rfid {
+    grid-area: tag;
+  }
+  .cattle-review .listing-milkYield {
+    grid-area: yield;
+    justify-self: end;
+  }
+  .cattle-review .listing-createdAt {
+    grid-area: date;
+  }
+  .cattle-review .listing-actions {
+    grid-area: details;
+  }
+  .cattle-review .listing-approval {
+    grid-area: review;
+    border-top: 1px solid var(--border);
+    padding-top: 0.75rem;
+  }
+  .cattle-review .listing-approval > div {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.625rem;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .cattle-review .listing-approval > div > * {
+    margin: 0;
+  }
+  .cattle-review .listing-approval p {
+    order: 3;
+    max-width: 100%;
+    flex-basis: 100%;
+  }
+  .cattle-review .listing-approval p:empty,
+  .cattle-review .listing-createdAt > div > div:last-child,
+  .cattle-review .listing-ownerName [title^="Storage Path"],
+  .cattle-review .listing-ownerName [title^="User ID"] {
+    display: none;
+  }
+  .cattle-review .review-buttons button,
+  .cattle-review .listing-actions :is(button, a) {
+    min-height: 2.625rem;
+  }
+}
+
+@container cattle (width < 49rem) {
+  .cattle-review header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+  }
+  .cattle-review header h1 {
+    white-space: normal;
+  }
+  .cattle-review [data-summary-grid] {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin-bottom: 1rem;
+  }
+  .cattle-review [data-summary-grid] > div {
+    grid-column: span 2;
+    padding: 0.75rem;
+  }
+  .cattle-review [data-summary-grid] > div:nth-child(-n + 2) {
+    grid-column: span 3;
+  }
+  .cattle-review [data-summary-grid] > div > div:first-child {
+    font-size: 0.6875rem;
+    text-transform: none;
+    letter-spacing: normal;
+    line-height: 1.25;
+  }
+  .cattle-review [data-result-count] {
+    flex-wrap: wrap;
+  }
+  .cattle-review [data-filter-controls] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cattle-review [data-filter-controls] > button {
+    width: 100%;
+    padding-inline: 0.5rem;
+    gap: 0.25rem;
+  }
+  .cattle-review [data-filter-controls] > button:last-child:nth-child(4) {
+    grid-column: 1 / -1;
+  }
+  .cattle-review [data-date-range] {
+    grid-column: 1 / -1;
+  }
+  .cattle-review [data-date-range] input {
+    flex: 1;
+    min-width: 0;
+  }
+  .cattle-review [data-pagination] {
+    justify-content: center;
+  }
+  .cattle-review [data-pagination] > div {
+    justify-content: center;
+    margin: 0;
+  }
+}
+
+@container cattle (width < 26rem) {
+  .cattle-review tbody {
+    padding: 0.5rem;
+  }
+  .cattle-review tbody tr {
+    padding: 0.75rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "animal animal"
+      "seller seller"
+      "tag price"
+      "date yield"
+      "details details"
+      "review review";
+  }
+  .cattle-review .listing-actions button,
+  .cattle-review .review-buttons,
+  .cattle-review .review-buttons button {
+    flex: 1;
+  }
+  .cattle-review .review-buttons {
+    flex-basis: 100%;
+  }
+  .cattle-review [data-date-range] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    height: auto;
+    padding-block: 0.375rem;
+    row-gap: 0.5rem;
+  }
+  .cattle-review [data-date-range] > svg {
+    display: none;
+  }
+  .cattle-review [data-date-range] > span {
+    grid-column: 1;
+    margin: 0 0.5rem 0 0;
+  }
+  .cattle-review [data-date-range] input {
+    grid-column: 2;
+    width: 100%;
+  }
+  .cattle-review [data-date-range] button {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+  .cattle-review [data-filter-controls] > button > svg:first-child {
+    display: none;
+  }
+}

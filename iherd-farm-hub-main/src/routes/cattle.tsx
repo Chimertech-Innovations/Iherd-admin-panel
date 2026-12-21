@@ -1,3 +1,4 @@
+import { reviewStatus } from "@/lib/cattleReview";
 import { CardLoader } from "@/components/ui/card";
 import { useState, useEffect, useMemo } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
@@ -35,6 +36,7 @@ import {
   Store,
 } from "lucide-react";
 import {
+  useLiveCattleListings,
   useFirebaseCollection,
   useFirebaseCollectionGroup,
 } from "../hooks/useFirebaseData";
@@ -208,8 +210,9 @@ function CattleDetailsPage() {
     useFirebaseCollectionGroup<any>("cattles");
   const { data: groupCattleSingular = [], isLoading: gcsLoading } =
     useFirebaseCollectionGroup<any>("cattle");
-  const { data: marketplaceCattles = [], isLoading: marketplaceLoading } =
-    useFirebaseCollection<any>("cattle-marketplace");
+  const { data: submissions = [], isLoading: marketplaceLoading } =
+    useLiveCattleListings();
+  const marketplaceCattles = useMemo(() => submissions.filter(c => reviewStatus(c) === "Approved"), [submissions]);
 
   const [cattleTopicFilter, setCattleTopicFilter] = useState<"all" | "marketplace">("all");
 
@@ -494,7 +497,10 @@ function CattleDetailsPage() {
       processItem(bc, bc.source || "farm_data");
     });
 
-    return Array.from(cattleMap.values());
+    return Array.from(cattleMap.values()).map(row => ({
+      ...row,
+      status: row.source === "marketplace_data" ? "On Sale" : row.status === "On Sale" ? "Active" : row.status,
+    }));
   }, [groupCattles, groupCattleSingular, marketplaceCattles, backendCattle, usersLookup, farmsLookup]);
 
   const marketplaceCattlesCount = useMemo(() => {

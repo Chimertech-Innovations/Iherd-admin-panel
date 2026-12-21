@@ -315,6 +315,7 @@ export function DataPage<T extends object>({
   locationOptions,
   hideStatusFilter = false,
   hideStateFilter = false,
+  beforeSearch,
   hideLocationFilter = false,
 }: {
   title: string;
@@ -342,6 +343,7 @@ export function DataPage<T extends object>({
   locationOptions?: string[];
   hideStatusFilter?: boolean;
   hideStateFilter?: boolean;
+  beforeSearch?: ReactNode;
   hideLocationFilter?: boolean;
 }) {
   const navigate = useNavigate();
@@ -690,7 +692,7 @@ export function DataPage<T extends object>({
       )}
 
       {effectiveKpis && effectiveKpis.length > 0 && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <div data-summary-grid="" className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
           {effectiveKpis.map((k) => {
             const pending = k.loading ?? (isLoading || k.value === "…");
             return (
@@ -718,6 +720,7 @@ export function DataPage<T extends object>({
 
       <Card className="rounded-2xl overflow-hidden relative shadow-sm">
         <div className="flex flex-col gap-3 p-4 border-b space-y-2 md:space-y-0">
+          {beforeSearch}
           {/* Top Row: Search input + Live Filtered Count Badge + Clear Filters */}
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div className="relative min-w-0 md:w-80">
@@ -732,7 +735,7 @@ export function DataPage<T extends object>({
             </div>
 
             {/* Live Filter Count Indicator Badge */}
-            <div className="flex items-center gap-2">
+            <div data-result-count="" className="flex items-center gap-2">
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary font-semibold text-xs border border-primary/20 shadow-xs">
                 <Layers className="h-3.5 w-3.5" />
                 <span>
@@ -821,7 +824,7 @@ export function DataPage<T extends object>({
           )}
 
           {/* Bottom Row: Filter Dropdowns (Date Presets, Year, Month, Specific Date, Location, Status, Sort) */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
+          <div data-filter-controls="" className="flex flex-wrap items-center gap-2 pt-1">
             {/* 1. Year Selector */}
             <Select value={selectedYear} onValueChange={setSelectedYear} disabled={isLoading}>
               <SelectTrigger className="w-28 text-xs h-9">
@@ -854,7 +857,7 @@ export function DataPage<T extends object>({
             </Select>
 
             {/* 3. Bounded Date Range Selector (From -> To, e.g. Day 1 to 13) */}
-            <div className="relative flex items-center bg-background rounded-xl border border-input shadow-xs h-9 px-2 text-xs">
+            <div data-date-range="" className="relative flex items-center bg-background rounded-xl border border-input shadow-xs h-9 px-2 text-xs">
               <CalendarDays className="h-3.5 w-3.5 mr-1 text-primary shrink-0" />
               <span className="text-[10px] text-muted-foreground font-semibold mr-1">From:</span>
               <input
@@ -1096,7 +1099,7 @@ export function DataPage<T extends object>({
         </div>
 
         {/* High Performance Batching & Pagination Footer Bar */}
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t p-3.5 bg-muted/20 text-xs text-muted-foreground">
+        <div data-pagination="" className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t p-3.5 bg-muted/20 text-xs text-muted-foreground">
           <div className="flex items-center gap-3">
             {isLoading ? (
               <span className="inline-flex items-center gap-2 text-xs font-medium text-primary">
