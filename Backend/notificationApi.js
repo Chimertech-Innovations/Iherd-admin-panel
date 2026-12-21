@@ -317,6 +317,16 @@ async function verifyFirebaseToken(token) {
   };
 }
 
+// Only use the Firebase notification role when the server has no allowlist.
+// Read the current account so grants and removals apply to existing sessions.
+async function canManageNotifications(identity, auth) {
+  const allowed = isAdminIdentity(identity);
+  if (allowed !== null || identity.provider !== "firebase") return allowed;
+  const account = await (auth || getAuth()).getUser(identity.uid);
+  return account.uid === identity.uid && !account.disabled &&
+    account.customClaims?.iherdNotificationsAdmin === true;
+}
+
 async function authenticateAdmin(req, res, next) {
   if (isLocalDevBypassRequest(req)) {
     req.notificationAdmin = {
@@ -353,7 +363,15 @@ async function authenticateAdmin(req, res, next) {
     });
   }
 
-  const authorized = isAdminIdentity(identity);
+  let authorized;
+  try {
+    authorized = await canManageNotifications(identity);
+  } catch {
+    return res.status(503).json({
+      success: false, code: "ADMIN_LOOKUP_FAILED",
+      error: "Could not verify notification permissions. Please retry.",
+    });
+  }
   if (authorized === null) {
     console.error("[Notification API] Admin allowlist is not configured.");
     return res.status(503).json({
@@ -3207,6 +3225,7 @@ module.exports = {
   isInvalidFcmTokenError,
   classifySendResult,
   isAdminIdentity,
+  canManageNotifications,
   normalizeTopic,
   normalizeCampaignLanguage,
   resolveCampaignTopic,

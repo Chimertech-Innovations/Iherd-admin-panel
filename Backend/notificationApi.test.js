@@ -17,6 +17,7 @@ const {
   isInvalidFcmTokenError,
   classifySendResult,
   isAdminIdentity,
+  canManageNotifications,
   createNotificationApi,
   normalizeTopic,
   normalizeCampaignLanguage,
@@ -947,7 +948,7 @@ test("adapts existing push notification history into campaign rows", () => {
   assert.equal(campaign.language, "en");
 });
 
-test("does not accept user-editable Supabase metadata as administrator authorization", () => {
+test("does not accept user-editable Supabase metadata as administrator authorization", async () => {
   const previous = {
     notificationEmails: process.env.NOTIFICATION_ADMIN_EMAILS,
     adminEmails: process.env.ADMIN_EMAILS,
@@ -960,6 +961,19 @@ test("does not accept user-editable Supabase metadata as administrator authoriza
   delete process.env.NOTIFICATION_ADMIN_UIDS;
 
   try {
+    const identity = { uid: "sender", provider: "firebase", claims: { iherdNotificationsAdmin: true } };
+    const account = { uid: "sender", disabled: false, customClaims: {} };
+    const auth = { getUser: async uid => { assert.equal(uid, identity.uid); return account; } };
+    assert.equal(await canManageNotifications(identity, auth), false);
+    account.customClaims.iherdNotificationsAdmin = "true";
+    assert.equal(await canManageNotifications(identity, auth), false);
+    account.customClaims.iherdNotificationsAdmin = true;
+    assert.equal(await canManageNotifications({ ...identity, claims: {} }, auth), true);
+    assert.equal(await canManageNotifications({ ...identity, provider: "supabase" }, auth), null);
+    account.disabled = true;
+    assert.equal(await canManageNotifications(identity, auth), false);
+    account.disabled = false;
+    await assert.rejects(canManageNotifications(identity, { getUser: async () => { throw Error("offline"); } }));
     assert.equal(
       isAdminIdentity({
         uid: "user-1",
@@ -977,6 +991,7 @@ test("does not accept user-editable Supabase metadata as administrator authoriza
       true,
     );
     process.env.NOTIFICATION_ADMIN_EMAILS = "admin@example.com";
+    assert.equal(await canManageNotifications(identity, auth), false);
     assert.equal(
       isAdminIdentity({
         uid: "user-3",

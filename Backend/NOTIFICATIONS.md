@@ -91,6 +91,14 @@ Flutter build variables:
 backend, but production should configure the notification-specific allowlist.
 The frontend's `user_metadata.role` is not considered authorization.
 
+If no server allowlist is configured, the notification API also accepts a
+verified Firebase account with the boolean Firebase Auth custom claim
+`iherdNotificationsAdmin: true`. This grants access to campaigns, reports and
+notification management only. The server checks the current account on each
+request. Remove the claim with the Admin SDK to revoke this permission,
+preserving all other custom claims. An explicit server allowlist takes
+precedence over this notification-specific claim.
+
 ## Scheduled dispatch
 
 The Express scheduler needs an always-running worker and the indexes in
