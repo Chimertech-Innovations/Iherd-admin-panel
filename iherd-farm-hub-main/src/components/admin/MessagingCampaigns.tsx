@@ -1,4 +1,5 @@
 import { CardLoader } from "@/components/ui/card";
+import { ScheduleCsv } from "@/components/admin/ScheduleCsv";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type RefObject } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -1207,6 +1208,7 @@ export function MessagingCampaigns() {
                   className={`h-10 pl-9 ${LIGHT_INPUT}`}
                 />
               </div>
+              <ScheduleCsv refresh={invalidateCampaignData} />
               <Button
                 type="button"
                 onClick={openComposer}

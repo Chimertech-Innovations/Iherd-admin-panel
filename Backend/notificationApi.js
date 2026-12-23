@@ -507,7 +507,10 @@ function requestImageResponse(url, address, timeoutMs = MAX_IMAGE_DOWNLOAD_MS) {
       "User-Agent": "iHerd-NotificationImageFetcher/1.0",
     },
     agent: false,
-    lookup: (_hostname, _options, callback) => {
+    lookup: (_hostname, options, callback) => {
+      // Node's dual-stack connection logic asks for a list. Keep both forms
+      // pinned to the same validated public address.
+      if (options.all) return callback(null, [address]);
       callback(null, address.address, address.family);
     },
   };

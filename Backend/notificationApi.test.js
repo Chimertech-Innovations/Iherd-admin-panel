@@ -1144,6 +1144,32 @@ test("recognizes globally routable addresses and rejects private or special IP r
   assert.equal(isPublicIpAddress("2001:4860:4860::8888"), true);
 });
 
+test("external image requests return the validated address in both Node lookup formats", async (t) => {
+  const { EventEmitter } = require("node:events");
+  const { Readable } = require("node:stream");
+  const address = { address: "93.184.216.34", family: 4 };
+  const png = Buffer.from("89504e470d0a1a0a00", "hex");
+  const request = t.mock.method(require("node:https"), "request", (options, respond) => {
+    const lookup = (all) => {
+      let result;
+      options.lookup(options.hostname, { all }, (...args) => { result = args; });
+      return result;
+    };
+    assert.deepEqual(lookup(true), [null, [address]]);
+    assert.deepEqual(lookup(false), [null, address.address, 4]);
+    const req = new EventEmitter();
+    req.end = () => respond(Object.assign(Readable.from([png]), {
+      statusCode: 200, headers: { "content-type": "image/png" },
+    }));
+    return req;
+  });
+  const image = await downloadCampaignImage("https://images.example.com/banner.png", {
+    lookup: async () => [address],
+  });
+  assert.equal(request.mock.callCount(), 1);
+  assert.deepEqual(image.bytes, png);
+});
+
 test("downloads only validated images from public hosts and revalidates redirects", async () => {
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
   const lookup = async () => [{ address: "93.184.216.34", family: 4 }];

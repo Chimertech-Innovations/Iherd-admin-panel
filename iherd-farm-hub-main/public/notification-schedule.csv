@@ -1,0 +1,3 @@
+name,title,message,language,date,time,image_url,destination,topic,channel_id,sound_enabled,data.category
+Morning reminder,Daily farm check,"Check feed, water and animal health.",en,2027-01-15,08:30,,/dashboard,,iherd_updates,true,
+Marketplace update,Explore cattle listings,View the latest cattle listings in iHerd.,all,2027-01-16,17:00,https://example.com/cattle.jpg,/cattle-marketplace,cattle_updates,iherd_updates,false,cattle
