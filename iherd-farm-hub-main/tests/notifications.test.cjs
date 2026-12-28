@@ -96,6 +96,8 @@ test("reports distinguish registrations, unknown membership and FCM acceptance",
     report: {
       registrations: {
         active: 42,
+        registeredAccounts: 36,
+        totalProfiles: 758,
         byRole: { farmer: 27, seller: 12, veterinarian: 3 },
         byLanguage: { ta: 17, und: 1 },
       },
@@ -105,6 +107,10 @@ test("reports distinguish registrations, unknown membership and FCM acceptance",
   });
   for (const marker of [
     "Active registered devices",
+    "Accounts with active devices",
+    "App user profiles",
+    "36",
+    "758",
     "42",
     "27",
     "12",

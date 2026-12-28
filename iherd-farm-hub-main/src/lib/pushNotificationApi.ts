@@ -218,6 +218,8 @@ export interface CampaignReport {
   estimatedAudience: number | null;
   registrations?: {
     active: number;
+    registeredAccounts?: number;
+    totalProfiles?: number;
     byRole: Record<NotificationRole, number>;
     byLanguage: Record<Exclude<CampaignLanguage, "all"> | "und", number>;
   };

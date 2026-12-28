@@ -498,6 +498,7 @@ test("registration stats count distinct active tokens, never subscribers or iden
   const stats = registrationStats([...docs, { ...docs[0], id: "duplicate" },
     { data: () => ({ ...docs[0].data(), active: false, fcmToken: "inactive-device-00000000" }) }]);
   assert.equal(stats.active, 8);
+  assert.equal(stats.registeredAccounts, 1);
   assert.deepEqual(stats.byRole, { farmer: 3, seller: 3, veterinarian: 2 });
   assert.deepEqual(stats.byLanguage, { en:1, ta:1, hi:1, kn:1, id:1, pa:1, mr:1, und:1 });
   assert.doesNotMatch(JSON.stringify(stats), /private-user|fixture-device/);

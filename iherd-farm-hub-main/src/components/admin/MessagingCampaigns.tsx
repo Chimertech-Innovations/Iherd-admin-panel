@@ -260,13 +260,6 @@ function campaignEnd(campaign: MessagingCampaign) {
   return campaign.cancelledAt || campaign.completedAt || campaign.sentAt || null;
 }
 
-function getInitialCopies(title: string, message: string, imageUrl: string): CampaignCopy {
-  return {
-    ...EMPTY_COPIES,
-    en: { language: "en", title, message, imageUrl },
-  };
-}
-
 function ErrorMessage({ children }: { children: string }) {
   return (
     <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -550,20 +543,6 @@ export function MessagingCampaigns() {
     if (field === "imageUrl") {
       setCopyImageFiles((current) => ({ ...current, [copyLanguage]: null }));
     }
-  };
-
-  const toggleLanguageCopies = (enabled: boolean) => {
-    if (enabled) {
-      setCopies(getInitialCopies(title, message, imageUrl));
-      setCopyImageFiles({ en: imageFile, hi: null, ta: null });
-      setCopiesInOtherLanguages(true);
-      return;
-    }
-    setTitle(copies.en.title);
-    setMessage(copies.en.message);
-    setImageUrl(copies.en.imageUrl || "");
-    setImageFile(copyImageFiles.en ?? null);
-    setCopiesInOtherLanguages(false);
   };
 
   const uploadImages = async () => {
@@ -1350,7 +1329,6 @@ export function MessagingCampaigns() {
                       setImageFile(null);
                     }}
                     onImageFileChange={handleImageFile}
-                    onCopiesToggle={toggleLanguageCopies}
                     onCopyTabChange={setCopyTab}
                     onCopyChange={updateCopy}
                     onTestTokenChange={setTestToken}
@@ -1629,7 +1607,6 @@ function NotificationStep({
   onNameChange,
   onImageUrlChange,
   onImageFileChange,
-  onCopiesToggle,
   onCopyTabChange,
   onCopyChange,
   onTestTokenChange,
@@ -1657,7 +1634,6 @@ function NotificationStep({
     event: ChangeEvent<HTMLInputElement>,
     language?: Exclude<CampaignLanguage, "all">,
   ) => void;
-  onCopiesToggle: (enabled: boolean) => void;
   onCopyTabChange: (language: Exclude<CampaignLanguage, "all">) => void;
   onCopyChange: (
     language: Exclude<CampaignLanguage, "all">,
@@ -1687,17 +1663,6 @@ function NotificationStep({
           Add the message content and optional image for Android devices.
         </p>
       </div>
-      <label className="flex items-center gap-2 text-sm text-black">
-        <input
-          type="checkbox"
-          checked={copiesInOtherLanguages}
-          disabled={busy}
-          onChange={(event) => onCopiesToggle(event.target.checked)}
-          className="h-4 w-4 accent-blue-600"
-        />
-        Create copies in other languages (English, Hindi and Tamil required, other languages
-        optional)
-      </label>
       {copiesInOtherLanguages ? (
         <>
           <div className="flex flex-wrap gap-2 border-b border-gray-200">
@@ -2593,9 +2558,22 @@ function CampaignReports({
   return (
     <section className="space-y-5">
       <div className="rounded-md border border-gray-200 bg-white p-5">
-        <h2 className="font-semibold">Active registered devices</h2>
-        <p className="mt-2 text-2xl font-semibold">
-          {isLoading ? <CardLoader /> : (registrations?.active.toLocaleString() ?? "Unknown")}
+        <div className="grid gap-4 sm:grid-cols-3">
+          {([
+            ["App user profiles", registrations?.totalProfiles],
+            ["Accounts with active devices", registrations?.registeredAccounts],
+            ["Active registered devices", registrations?.active],
+          ] as const).map(([label, value]) => (
+            <div key={label}>
+              <h2 className="font-semibold">{label}</h2>
+              <p className="mt-2 text-2xl font-semibold">
+                {isLoading ? <CardLoader /> : (value?.toLocaleString() ?? "Unknown")}
+              </p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-2 text-sm text-gray-600">
+          One account can register multiple devices. Role and language counts below are per device.
         </p>
         {registrations && (
           <dl className="mt-4 grid gap-4 text-sm sm:grid-cols-2">

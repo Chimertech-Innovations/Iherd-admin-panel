@@ -1638,7 +1638,8 @@ function registrationStats(documents) {
     byRole[data.role]++;
     byLanguage[deviceLanguage(data.preferredLanguage) || "und"]++;
   }
-  return { active: unique.size, byRole, byLanguage };
+  const registeredAccounts = new Set(Array.from(unique.values(), device => device.userId)).size;
+  return { active: unique.size, registeredAccounts, byRole, byLanguage };
 }
 
 function createCampaignFcmMessage(id, campaign) {
@@ -2651,10 +2652,11 @@ function createNotificationApi(app, { schedulerDependencies, mobileDependencies 
   app.get("/api/campaigns/reports", adminOnly, async (_req, res) => {
     try {
       const db = getFirestore();
-      const [snapshot, devices] = await Promise.all([
+      const [snapshot, devices, profiles] = await Promise.all([
         db.collection(NOTIFICATION_COLLECTION).get(),
         db.collection(TOKEN_COLLECTION).where("active", "==", true)
           .select("active", "userId", "role", "preferredLanguage", "fcmToken").get(),
+        db.collection("users").count().get(),
       ]);
       const campaigns = snapshot.docs.map((doc) => serializeCampaign(doc.id, doc.data()));
       const report = campaigns.reduce((totals, campaign) => {
@@ -2676,7 +2678,7 @@ function createNotificationApi(app, { schedulerDependencies, mobileDependencies 
         failed: 0,
         cancelled: 0,
         sendsCount: 0,
-        registrations: registrationStats(devices.docs),
+        registrations: { ...registrationStats(devices.docs), totalProfiles: profiles.data().count },
         estimatedAudience: null,
         failureCount: 0,
       });
