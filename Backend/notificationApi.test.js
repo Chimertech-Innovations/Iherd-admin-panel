@@ -10,6 +10,7 @@ const { Timestamp } = require("firebase-admin/firestore");
 const { startCampaignScheduler, shouldStartCampaignScheduler } = require("./campaignScheduler");
 const {
   registrationStats,
+  reportRegistrationStats,
   normalizeAudience,
   normalizeTranslations,
   getLocalizedCopy,
@@ -487,6 +488,29 @@ test("upsert uses verified owner, refresh retires only own token, logout is owne
   assert.equal(read(rotated).preferredLanguage, "kn");
   assert.equal((await post("a", { token: rotated }, "unregister")).code, "TOKEN_OWNER_MISMATCH");
   assert.equal(read(rotated).active, true);
+});
+
+test("reports follow profile changes and retain device language for missing profiles", async () => {
+  let language = "en";
+  const db = {
+    collection: name => ({ doc: id => name + "/" + id }),
+    async getAll(...args) {
+      assert.deepEqual(args, ["users/a", "users/b", { fieldMask: ["language"] }]);
+      return [{ id: "a", data: () => ({ language }) }, { id: "b", data: () => undefined }];
+    },
+  };
+  const docs = ["a", "a", "b"].map((userId, i) => ({
+    data: () => ({ active: true, role: "farmer", userId, preferredLanguage: "en",
+      fcmToken: "fixture-device-000000000" + i }),
+  }));
+  assert.equal((await reportRegistrationStats(db, docs)).byLanguage.en, 3);
+  language = "hi-IN";
+  const stats = await reportRegistrationStats(db, docs);
+  assert.equal(stats.byLanguage.hi, 2);
+  assert.equal(stats.byLanguage.en, 1);
+  assert.equal(stats.registeredAccounts, 2);
+  language = "und";
+  assert.equal((await reportRegistrationStats(db, docs)).byLanguage.en, 3);
 });
 
 test("registration stats count distinct active tokens, never subscribers or identifiers", () => {

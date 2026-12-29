@@ -1623,7 +1623,7 @@ async function createNotification(body, admin, db = getFirestore()) {
 }
 
 // Registrations describe installations, never membership or delivery.
-function registrationStats(documents) {
+function registrationStats(documents, profileLanguages = new Map()) {
   const byRole = Object.fromEntries([...SUPPORTED_ROLES].map(role => [role, 0]));
   const byLanguage = Object.fromEntries([...SUPPORTED_LANGUAGES, "und"].map(lang => [lang, 0]));
   const unique = new Map();
@@ -1636,10 +1636,33 @@ function registrationStats(documents) {
   }
   for (const data of unique.values()) {
     byRole[data.role]++;
-    byLanguage[deviceLanguage(data.preferredLanguage) || "und"]++;
+    const language = profileLanguages.get(data.userId) || deviceLanguage(data.preferredLanguage);
+    byLanguage[language || "und"]++;
   }
   const registeredAccounts = new Set(Array.from(unique.values(), device => device.userId)).size;
   return { active: unique.size, registeredAccounts, byRole, byLanguage };
+}
+
+// Read current preferences without changing device registrations or FCM topics.
+async function reportRegistrationStats(db, documents) {
+  const ids = new Set();
+  for (const doc of documents) {
+    const { userId } = doc.data();
+    if (typeof userId === "string" && userId && !userId.includes("/") &&
+        userId !== "." && userId !== "..") ids.add(userId);
+  }
+  const languages = new Map();
+  const users = db.collection("users");
+  const keys = [...ids];
+  for (let i = 0; i < keys.length; i += 200) {
+    const refs = keys.slice(i, i + 200).map(id => users.doc(id));
+    const profiles = await db.getAll(...refs, { fieldMask: ["language"] });
+    for (const profile of profiles) {
+      const code = deviceLanguage(profile.data()?.language);
+      if (code) languages.set(profile.id, code);
+    }
+  }
+  return registrationStats(documents, languages);
 }
 
 function createCampaignFcmMessage(id, campaign) {
@@ -1823,6 +1846,7 @@ async function updateCampaignGroup(parsed, admin, db, timestamp) {
     if (existingDocs.some((doc) => !allowedStatuses.has(String(doc.data().status).toLowerCase()))) {
       throw requestError(409, "CAMPAIGN_NOT_EDITABLE", "This campaign can no longer be edited.");
     }
+
 
     const unusedDocs = [...existingDocs];
     const assigned = parsed.variants.map((variant) => {
@@ -2678,7 +2702,7 @@ function createNotificationApi(app, { schedulerDependencies, mobileDependencies 
         failed: 0,
         cancelled: 0,
         sendsCount: 0,
-        registrations: { ...registrationStats(devices.docs), totalProfiles: profiles.data().count },
+        registrations: { ...await reportRegistrationStats(db, devices.docs), totalProfiles: profiles.data().count },
         estimatedAudience: null,
         failureCount: 0,
       });
@@ -3223,6 +3247,7 @@ function createNotificationApi(app, { schedulerDependencies, mobileDependencies 
 module.exports = {
   createNotificationApi,
   registrationStats,
+  reportRegistrationStats,
   normalizeAudience,
   normalizeTranslations,
   getLocalizedCopy,

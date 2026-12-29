@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+﻿import { useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,14 +18,18 @@ export function ScheduleCsv({ refresh }: { refresh: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileName, setFileName] = useState("");
   const count = Object.values(results).filter((x) => x === "Scheduled").length;
   function reset() {
+    setFileName("");
     setRows([]);
     setResults({});
     setError("");
   }
   async function preview(file: File) {
     reset();
+    setFileName(file.name);
     setBusy(true);
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error("Choose a CSV smaller than 2 MB.");
@@ -122,12 +126,22 @@ export function ScheduleCsv({ refresh }: { refresh: () => Promise<void> }) {
           leave them blank. A topic overrides language targeting. Add data.key columns for extra app
           values. Sound defaults to true.
         </p>
+        <div className="flex flex-wrap items-center gap-3 rounded-md border p-3">
+          <Button type="button" disabled={busy} onClick={() => fileInput.current?.click()}>
+            <Upload aria-hidden="true" className="h-4 w-4" />
+            Choose File
+          </Button>
+          <span role="status" className="min-w-0 break-all text-sm text-muted-foreground">
+            {fileName || "No CSV file selected"}
+          </span>
+        </div>
         <input
+          ref={fileInput}
+          hidden
           aria-label="Notification schedule CSV"
           type="file"
           accept=".csv,text/csv"
           disabled={busy}
-          className="w-full rounded border p-2 text-sm"
           onChange={(e) => {
             const file = e.target.files?.[0];
             e.target.value = "";
